@@ -1,6 +1,6 @@
 # API Design Note: Claim a Ticket
 
-Design check-in for the claim-a-ticket feature, written **before** any feature code changes. Revised after review (snapshots, top-level lookup, cancellation, lock scope, exact matching rules, known limits, test plan).
+Design check-in for the claim-a-ticket feature, written **before** any feature code changes. Revised after review (snapshots, top-level lookup, cancellation, lock scope, exact matching rules, known limits, test plan), and again after the code review (staff-only access and masking, one shared lock, key index, logging).
 
 ## 1. Resource model
 
@@ -31,16 +31,18 @@ There are three things, and each one sits inside the one before it:
 | Verb | URI | Purpose |
 |---|---|---|
 | POST | `/api/events/{eventId}/ticket-types/{ticketTypeId}/claims` | Claim one ticket |
-| GET | `/api/events/{eventId}/ticket-types/{ticketTypeId}/claims` | Claim history for that ticket type, oldest first (cancelled claims included) |
+| GET | `/api/events/{eventId}/ticket-types/{ticketTypeId}/claims` | **Staff only.** Claim history for that ticket type, oldest first by claim time (cancelled claims included) |
 | GET | `/api/claims/{claimId}` | One claim, even if its event or ticket type was deleted. This is where `Location` points |
-| GET | `/api/claims?buyerEmail={email}` | All claims for one buyer, oldest first, so a disputed purchase can be found without knowing an id |
-| POST | `/api/claims/{claimId}/cancellation` | Cancel a claim (the improvement, section 7) |
+| GET | `/api/claims?buyerEmail={email}` | **Staff only.** All claims for one buyer, oldest first, so a disputed purchase can be found without knowing an id |
+| POST | `/api/claims/{claimId}/cancellation` | **Staff only.** Cancel a claim (the improvement, section 7) |
 
 Example: `POST /api/events/1/ticket-types/2/claims` means "give me one Early bird ticket for Highlife Night".
 
 **Why two places:** a claim is *made* under its ticket type, because that is where the seats are. It is *looked up* at the top level, because a claim must stay reachable after its event or ticket type is deleted.
 
 **No PUT and no DELETE on claims.** The founder needs the claim history kept so a disputed purchase can always be reconstructed. If a claim could be edited or deleted, that record could change or disappear. Cancellation is a separate, one-way action that keeps the claim.
+
+**Who may see buyer details.** Staff send the `X-Staff-Token` header with the token set in `STAFF_TOKEN` (one shared secret, compared in constant time). Without a valid token the history, the email lookup and the cancellation answer **401**. Every other caller (the buyer included) sees the phone and email masked, for example `********4567` and `a***@example.com`; staff see them in full.
 
 ## 3. Request and response
 
@@ -108,6 +110,7 @@ Example: `POST /api/events/1/ticket-types/2/claims` means "give me one Early bir
 | Cancel an active claim | **200**, the claim with `status: CANCELLED` and `cancelledAt` set |
 | Cancel a claim that is already cancelled | **200**, the claim unchanged (the first `cancelledAt` is kept) |
 | Cancel a claim that does not exist | **404** |
+| History, email lookup or cancel without a valid `X-Staff-Token` header | **401 Unauthorized** |
 
 **Every error, on any endpoint, uses the same shape** `{ timestamp, status, error, message, fields }`. That includes Spring's own errors (405 wrong method, 415 wrong content type, 404 unknown path) and unexpected failures, which return a plain **500** with no internal details and are logged with their cause.
 
@@ -163,12 +166,14 @@ Example: `POST /api/events/1/ticket-types/2/claims` means "give me one Early bir
 - **Retry after the claim was cancelled:** **200** with claim 7 showing `status: CANCELLED`. A retry **never revives** a cancelled claim and never creates a new one. A buyer who wants a ticket again after cancelling must start a **new purchase with a new key**.
 - A request that failed (400, 404, 409 or 422) stores nothing, so retrying it is treated as a brand-new request.
 
-**Two requests at the same moment:** steps 2 to 5 run as one locked (`synchronized`) step in `ClaimService`, so two buyers can never both take the last seat, and two copies of the same key can never create two claims. A second copy that arrives while the first is still being processed simply waits, then gets the **200** replay. (The IETF Idempotency-Key draft suggests **409** for "same key still in progress"; the lock means that case never reaches the client, so **409** in this API only ever means "sold out".)
+**Two requests at the same moment:** steps 2 to 5 run as one locked step (`synchronized (inventoryLock)`) in `ClaimService`, so two buyers can never both take the last seat, and two copies of the same key can never create two claims. A second copy that arrives while the first is still being processed simply waits, then gets the **200** replay. (The IETF Idempotency-Key draft suggests **409** for "same key still in progress"; the lock means that case never reaches the client, so **409** in this API only ever means "sold out".)
 
 **What the lock covers, and what it does not:**
 
-- **Covered:** creating a claim and cancelling a claim. Both run under the same lock, so a seat count is never read while another claim or cancellation is half done.
-- **Not covered:** the existing ticket type and event `PUT` and `DELETE`, which live in other services and are not changed by this feature. One of those can change a capacity or delete a ticket type at the same moment a claim is being made. **This is accepted**: those are rare staff actions, and the worst case is one claim checked against the capacity from a moment earlier, or one claim saved just as its ticket type is deleted (it stays reachable at `/api/claims/{id}`).
+- **Covered:** creating a claim, cancelling a claim, editing or deleting a ticket type, and deleting an event. All of them use the same lock (`InventoryLock`), so a seat count is never read while the capacity is being changed or the ticket type is being removed.
+- **If capacity is cut below the claims already made:** those claims stay valid, and every new claim gets **409** until enough are cancelled.
+- **Not covered:** event name edits (claims copy the name when they are made, so nothing can go wrong), and a second running copy of the app (section 9).
+- **The key is also unique in storage:** `ClaimRepository` keeps a key → claim id index that works like a database unique index. A second claim with the same key is refused (500, a bug, never a duplicate), and finding a claim by key is one lookup, not a scan.
 - **Capacity cut below the claims already made** (for example 50 seats, 40 claims, then capacity changed to 30): the 40 claims **stay valid**, and **every new claim gets 409** until active claims fall below the new capacity (through cancellations).
 
 **Why this mechanism**
@@ -186,7 +191,7 @@ Example: `POST /api/events/1/ticket-types/2/claims` means "give me one Early bir
 |---|---|
 | `ClaimRequest` (DTO) | Trims surrounding spaces as the request is read, so validation checks the trimmed values |
 | `ClaimController` | HTTP only: read the path ids, the `Idempotency-Key` header, the query parameter and the body; validate the header and body together; call the service; turn the result into 201 or 200 with `Location` |
-| `ClaimService` | **All the rules:** normalising the phone and email for comparison, the key lookup (replay or 422), event and ticket type checks (404), the seat count (409), copying names and price, cancellation, and the lock that makes them one step |
+| `ClaimService` | **All the rules:** normalising the phone and email for comparison, the key lookup (replay or 422), event and ticket type checks (404), the seat count (409), copying names and price, cancellation, and the lock that makes them one step. Logs every decision with the key, never with buyer details |
 | `ClaimRepository` | Storage only: save a claim, find by id, find by key, find by buyer email, list and count by ticket type |
 
 The retry-safety and conflict logic is in the **service, not the controller**, as the brief requires.
@@ -208,7 +213,9 @@ The retry-safety and conflict logic is in the **service, not the controller**, a
 - The seat is freed: seats left = capacity − **active** claims.
 - A cancelled claim can **never** become active again.
 
-**Status codes:** 200 with the cancelled claim; 200 with the claim unchanged if it was already cancelled (cancelling twice is safe); 404 if the claim does not exist. It works even if the event or ticket type was deleted.
+**Who:** staff only (`X-Staff-Token`, otherwise **401**); a buyer asks the box office, so nobody can cancel someone else's ticket by guessing an id.
+
+**Status codes:** 200 with the cancelled claim; 200 with the claim unchanged if it was already cancelled (cancelling twice is safe); 401 without a valid staff token; 404 if the claim does not exist. It works even if the event or ticket type was deleted.
 
 **Why POST to a `cancellation` sub-resource, not DELETE or PUT:** DELETE would suggest the claim disappears, and PUT would suggest any field can be edited. Neither is true. Posting a cancellation records one specific, one-way event.
 
@@ -218,15 +225,15 @@ The retry-safety and conflict logic is in the **service, not the controller**, a
 
 - No existing URI, request, response or status code changes. All 12 existing tests must keep passing.
 - New error cases (409, 422, and 400 for the key) reuse the existing `GlobalExceptionHandler` and its error shape.
+- Ticket type `PUT`/`DELETE` and event `DELETE` now take the shared claim lock (`InventoryLock`). Their requests, responses and status codes are unchanged; they only wait for a claim in progress to finish.
 - The handler also now gives the existing endpoints the same error shape for errors that used to come back empty (a non-numeric id, a wrong method, a wrong content type). The status codes stay the same.
 
 ## 9. Known limits
 
 - **Data is in memory.** Every claim, and every stored key, is lost when the app restarts. A real deployment needs a database, with a unique constraint on the key.
-- **The lock works for one running copy only.** `synchronized` protects one app process. With two copies behind a load balancer, two buyers could still take the last seat; that needs a database transaction or row lock instead.
-- **No authentication.** The claim history and the email lookup show buyers' names, phones and emails to anyone who calls them. Before going live they must be limited to staff.
-- **The lock does not cover the existing ticket type edits and deletes** (section 5). Accepted for now.
-- **The key lookup scans every claim.** Each POST looks through all stored claims to find the key. Fine for a lab-sized data set; a database index on the key removes the cost.
+- **The lock and the key index work for one running copy only.** With two copies behind a load balancer, two buyers could still take the last seat; that needs a database unique constraint on the key and a row lock or atomic update on the seat count.
+- **Staff access is one shared token, not user accounts.** It is not tied to a person and must be replaced by real staff logins (for example OAuth with roles) before going live.
+- **Buyer names are not masked**, only phones and emails.
 
 ## 10. Test plan
 
