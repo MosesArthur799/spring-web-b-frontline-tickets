@@ -38,7 +38,9 @@ public class TicketTypeRepository {
         return findAll().stream().filter(t -> t.getEventId().equals(eventId)).toList();
     }
 
-    public Optional<TicketType> findById(Long id) { return Optional.ofNullable(store.get(id)); }
+    public Optional<TicketType> findById(Long id) {
+        return Optional.ofNullable(store.get(id));
+    }
 
     public TicketType save(TicketType t) {
         Long id = t.getId() != null ? t.getId() : sequence.incrementAndGet();
@@ -47,5 +49,12 @@ public class TicketTypeRepository {
         return saved;
     }
 
-    public void deleteById(Long id) { store.remove(id); }
+    public void deleteById(Long id) {
+        store.remove(id);
+    }
+
+    /** Removes every ticket type of one event (used when the event is deleted). */
+    public void deleteByEventId(Long eventId) {
+        store.values().removeIf(t -> t.getEventId().equals(eventId));
+    }
 }

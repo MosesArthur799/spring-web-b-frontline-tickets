@@ -30,6 +30,7 @@ public class ClaimRepository {
 
     /**
      * Saves a claim. A new claim (no id yet) gets the next id and its key is added to the key index.
+     * The check and the save are one step because callers hold the InventoryLock.
      * If the key already belongs to another claim the save is refused. The service's lock should
      * make that impossible, so it would be a bug: it fails loudly (500) instead of storing a duplicate.
      */
@@ -38,11 +39,12 @@ public class ClaimRepository {
             store.put(claim.getId(), claim);
             return claim;
         }
-        Long id = sequence.incrementAndGet();
-        Long takenBy = idByKey.putIfAbsent(claim.getIdempotencyKey(), id);
+        Long takenBy = idByKey.get(claim.getIdempotencyKey());
         if (takenBy != null) {
             throw new IllegalStateException("This idempotency key is already stored for claim " + takenBy);
         }
+        Long id = sequence.incrementAndGet(); // only taken once the key is known to be free
+        idByKey.put(claim.getIdempotencyKey(), id);
         Claim saved = claim.withId(id);
         store.put(id, saved);
         return saved;

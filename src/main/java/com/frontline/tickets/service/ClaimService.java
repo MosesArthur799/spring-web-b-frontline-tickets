@@ -2,6 +2,7 @@ package com.frontline.tickets.service;
 
 import com.frontline.tickets.dto.ClaimRequest;
 import com.frontline.tickets.dto.ClaimResponse;
+import com.frontline.tickets.exception.EventStartedException;
 import com.frontline.tickets.exception.IdempotencyKeyReusedException;
 import com.frontline.tickets.exception.NotFoundException;
 import com.frontline.tickets.exception.SoldOutException;
@@ -15,7 +16,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
+import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -46,13 +49,15 @@ public class ClaimService {
     private final TicketTypeRepository ticketTypeRepository;
     private final EventRepository eventRepository;
     private final InventoryLock inventoryLock;
+    private final Clock clock;
 
     public ClaimService(ClaimRepository claimRepository, TicketTypeRepository ticketTypeRepository,
-                        EventRepository eventRepository, InventoryLock inventoryLock) {
+                        EventRepository eventRepository, InventoryLock inventoryLock, Clock clock) {
         this.claimRepository = claimRepository;
         this.ticketTypeRepository = ticketTypeRepository;
         this.eventRepository = eventRepository;
         this.inventoryLock = inventoryLock;
+        this.clock = clock;
     }
 
     /** Claim one ticket. Follows the order of checks in the design note, section 5. */
@@ -83,6 +88,12 @@ public class ClaimService {
             Event event = findEvent(eventId);
             TicketType ticketType = findTicketType(eventId, ticketTypeId);
 
+            // The event must not have started yet -> otherwise 409.
+            if (!event.getStartsAt().isAfter(LocalDateTime.now(clock))) {
+                log.warn("Refused claim: event {} has already started, key {}", eventId, key);
+                throw new EventStartedException("Event " + eventId + " has already started");
+            }
+
             // 4. Seats left = capacity - active claims. None left -> 409.
             long seatsTaken = claimRepository.countActiveByTicketTypeId(ticketTypeId);
             if (seatsTaken >= ticketType.getCapacity()) {
@@ -92,7 +103,7 @@ public class ClaimService {
             }
 
             // 5. Copy the names and price onto the claim, then save it with its key -> 201.
-            Claim newClaim = Claim.newActive(event, ticketType, name, phone, email, key, Instant.now());
+            Claim newClaim = Claim.newActive(event, ticketType, name, phone, email, key, Instant.now(clock));
             Claim saved = claimRepository.save(newClaim);
             log.info("Created claim {} for ticket type {} with key {}", saved.getId(), ticketTypeId, key);
             return new ClaimResult(toResponse(saved), false);
@@ -118,12 +129,13 @@ public class ClaimService {
 
     /** One-way cancellation. Cancelling twice changes nothing and keeps the first cancel time. */
     public ClaimResponse cancel(Long claimId) {
+        // Same lock as claim(): a seat is never freed in the middle of a seat count (one JVM only).
         synchronized (inventoryLock) {
             Claim claim = findClaim(claimId);
             if (!claim.isActive()) {
                 return toResponse(claim);
             }
-            Claim cancelled = claimRepository.save(claim.withCancellation(Instant.now()));
+            Claim cancelled = claimRepository.save(claim.withCancellation(Instant.now(clock)));
             log.info("Cancelled claim {}; its seat is free again", claimId);
             return toResponse(cancelled);
         }

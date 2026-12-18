@@ -42,6 +42,7 @@ public class TicketTypeService {
      * (see InventoryLock). Cutting capacity below the active claims keeps them; new claims get 409.
      */
     public TicketTypeResponse update(Long eventId, Long id, TicketTypeRequest r) {
+        // Shared with ClaimService; it protects one running copy of the app only (one JVM).
         synchronized (inventoryLock) {
             find(eventId, id);
             return toResponse(ticketTypes.save(new TicketType(id, eventId, r.name(), r.price(), r.capacity())));
@@ -50,6 +51,7 @@ public class TicketTypeService {
 
     /** Uses the claim lock, so a ticket type cannot disappear in the middle of a claim. Its claims are kept. */
     public void delete(Long eventId, Long id) {
+        // Shared with ClaimService; it protects one running copy of the app only (one JVM).
         synchronized (inventoryLock) {
             find(eventId, id);
             ticketTypes.deleteById(id);

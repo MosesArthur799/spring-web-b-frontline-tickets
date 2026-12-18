@@ -27,7 +27,8 @@ A layered Spring Boot API (Spring Boot 4.1, JDK 21) for Frontline Tickets. It al
 - **Every claim needs an `Idempotency-Key` header** (a UUID, one per purchase). Sending the same key with the same request returns the original claim instead of making a second one.
 - **"The same request"** means the same event, ticket type, buyer name (ignoring case), phone (digits only, leading `+` removed) and email (lowercased). Surrounding spaces are trimmed.
 - **Buyer emails are not unique.** One buyer may claim several tickets, each with its own key.
-- **Buyer details are for staff.** The claim history, the lookup by email and cancellation need the `X-Staff-Token` header (401 without it). Everyone else sees phones and emails masked (`********4567`, `a***@example.com`).
+- **No claims once an event has started** (409). Past events can still be created as records.
+- **Buyer details are for staff.** The claim history, the lookup by email and cancellation need the `X-Staff-Token` header (401 without it). Everyone else sees names, phones and emails masked (`Ama M.`, `********4567`, `a***@example.com`).
 
 ## 3. Project structure
 
@@ -79,6 +80,7 @@ src/
     ├── dto/ClaimResponseTest.java                   ★
     ├── repository/ClaimRepositoryTest.java          ★
     ├── service/ClaimServiceConcurrencyTest.java     ★
+    ├── service/ClaimRequests.java                   ★ (shared service-test fixtures)
     ├── service/ClaimServiceTest.java                ★
     ├── web/GlobalExceptionHandlerTest.java          ★
     └── web/StaffAccessTest.java                     ★
@@ -159,37 +161,42 @@ Services throw exceptions; `GlobalExceptionHandler` turns **every** one into the
 | Unknown event, unknown ticket type, ticket type of another event, unknown claim | `NotFoundException` | `ClaimService` | 404 | `ClaimApiTest`, `ClaimRetryTest`, `ClaimCancellationTest` |
 | No seats left | `SoldOutException` | `ClaimService` | 409 | `ClaimApiTest`, `ClaimCancellationTest`, `ClaimServiceConcurrencyTest` |
 | Key reused for a different request | `IdempotencyKeyReusedException` | `ClaimService` | 422 | `ClaimRetryTest`, `GlobalExceptionHandlerTest` |
+| `Accept` header without JSON | `HttpMediaTypeNotAcceptableException` | Spring, before the controller runs (`produces = application/json`) | 406, JSON body, nothing saved | `ClaimApiTest` |
+| Event already started | `EventStartedException` | `ClaimService` | 409 | `ClaimApiTest` |
+| A body value of the wrong type or format (`"startsAt":"nope"`) | `HttpMessageNotReadableException` | Spring / Jackson | 400, the field named | `InputValidationTest` |
 | Wrong method, wrong content type, unknown path | `HttpRequestMethodNotSupportedException`, `HttpMediaTypeNotSupportedException`, `NoResourceFoundException` | Spring | 405 / 415 / 404, same shape | `ClaimApiTest` |
 | The same key stored twice (should be impossible under the lock) | `IllegalStateException` | `ClaimRepository` | 500 | `ClaimRepositoryTest` |
 | Anything unexpected (a bug) | any other `Exception` | anywhere | 500, plain message, no internal details; logged with its cause | `GlobalExceptionHandlerTest` |
 
 **Input rules** (`ClaimRequest`): surrounding spaces are trimmed as the request is read; `buyerName` not blank, at most 100 characters; `buyerPhone` an optional `+` then 9 to 15 digits; `buyerEmail` passes `@Email` and also has no spaces and a domain ending in a dot and 2+ letters (`ama@x` is refused).
 
-**Logging:** every 4xx is logged at INFO (status, reason, failing field names); claim decisions are logged by `ClaimService` with the key; a 500 is logged at ERROR with its cause. Request bodies, phones and emails are never logged.
+**Logging:** every 4xx is logged at INFO (status, reason, failing field names, method, path and `Idempotency-Key`; never the query string or body); claim decisions are logged by `ClaimService` with the key; a 500 is logged at ERROR with its cause. Request bodies, phones and emails are never logged.
 
 A request that fails stores nothing, so retrying it is treated as new.
 
 ## 8. Tests
 
-**Results:** the last Maven run (JDK 21.0.12, 2026-12-18) recorded **74 tests, 0 failures, 0 errors, 0 skipped**.
+**Results:** the last Maven run (JDK 21.0.12, 2026-12-18) recorded **86 tests, 0 failures, 0 errors, 0 skipped**.
 
 | Test class | Tests | What it proves |
 |---|---|---|
 | `EventApiTest` | 5 | Original tests: event behaviour unchanged |
 | `TicketTypeApiTest` | 7 | Original tests: ticket type behaviour unchanged |
-| `ClaimApiTest` | 26 | 201 + `Location` and every response field (phone and email masked); staff see them in full; history and email lookup are staff only (401); lookup by id, by email, and history; price and name kept after a ticket type edit; OpenAPI lists the claim endpoints; each 400 case, including a bad body and missing key reported together; 404 and 409 cases; 405 and 415 in the error shape; capacity cut below existing claims keeps them and refuses new ones |
+| `ClaimApiTest` | 29 | 201 + `Location` and every response field (phone and email masked); staff see them in full; history and email lookup are staff only (401); lookup by id, by email, and history; price and name kept after a ticket type edit; OpenAPI lists the claim endpoints; each 400 case, including a bad body and missing key reported together; 404 and 409 cases; 405 and 415 in the error shape; capacity cut below existing claims keeps them and refuses new ones; a refused claim is logged with its path and key but no buyer details; a non-JSON `Accept` gets 406 and saves nothing; no claims for an event that has started (409) |
 | `ClaimRetryTest` | 8 | Same request twice → one claim; case and spaces cleaned before comparing; same key with another buyer or another ticket type → 422; retry after sold out, after a delete, and after a cancel all return the original claim; a failed request can be retried as new |
 | `ClaimCancellationTest` | 6 | Cancel keeps the claim; cancelling twice changes nothing; 404 for a missing claim; cancelling frees a seat; cancel works after the ticket type is deleted; cancel without the staff token → 401 and nothing changes |
 | `ClaimServiceConcurrencyTest` | 2 | 20 threads with the same key → exactly 1 claim stored; 20 threads with different keys on 5 seats → exactly 5 claims stored and 15 sold out. Both check the stored state at the end |
 | `ClaimServiceTest` | 4 | Phone stored as digits, email lowercased; an upper-case key is the same key; a sold-out refusal and a reused key are logged with the key and without buyer details |
 | `ClaimRepositoryTest` | 7 | Ids, lookups, oldest-first order by claim time, a second claim with the same key refused, counting only active claims, reset |
-| `ClaimResponseTest` | 2 | Phone and email masking |
-| `StaffAccessTest` | 3 | Only the right token is staff; with no token configured nobody is |
+| `ClaimResponseTest` | 3 | Name, phone and email masking |
+| `InputValidationTest` | 5 | Missing capacity and a bad date are named as field errors; limits on names, venue, price decimals and capacity; deleting an event removes its ticket types and keeps its claims |
+| `AdminRequiresStaffTest` | 2 | With `ADMIN_REQUIRES_STAFF=true`, changing events and ticket types needs the staff token; reading stays open |
+| `StaffAccessTest` | 4 | Only the right token is staff; with no token configured nobody is; the admin switch |
 | `GlobalExceptionHandlerTest` | 4 | A 500 hides internal details and the cause is logged (checked in the captured log); 422 and 401 mapping; a refused request is logged |
 
 **Test note**
 
-- API tests use MockMvc and share one Spring context (`ApiTestSupport`). Before each test the in-memory repositories are reset to the seed data, so claim ids are predictable without restarting Spring for every test. The shared fixtures (URIs, buyers, staff token) live in `ApiTestSupport` only.
+- API tests use MockMvc and share one Spring context (`ApiTestSupport`). Before each test the in-memory repositories are reset to the seed data, so claim ids are predictable without restarting Spring for every test. The shared fixtures (URIs, buyers, staff token) live in `ApiTestSupport` only, and the service tests share theirs in `ClaimRequests`.
 - The concurrency tests call the service directly (no web layer) and release all threads at once with a latch, so they really meet at the lock. Every wait has a timeout, so a deadlock fails the test instead of hanging the build.
 - The 500 test logs an `ERROR ... Unexpected error` line on purpose; it is not a failure.
 - Retry tests check the stored state afterwards (number of claims in the history), not only the status code.
@@ -211,7 +218,7 @@ A request that fails stores nothing, so retrying it is treated as new.
 Needs JDK 21 and Maven.
 
 ```bash
-mvn test                 # runs all 74 tests
+mvn test                 # runs all 86 tests
 mvn spring-boot:run      # starts the API on http://localhost:8080
 ```
 
@@ -224,5 +231,7 @@ The API description is at `http://localhost:8080/swagger-ui.html` (JSON at `/v3/
 - **In memory:** every claim and key is lost on restart. A real deployment needs a database with a unique constraint on the key.
 - **One running copy:** the lock (`InventoryLock`) and the key index only protect one process. Two copies need a database unique constraint on the key and a row lock or atomic update on the seat count.
 - **One shared staff token, not user accounts:** anyone with the token is staff, and it is not tied to a person. Real staff logins (for example OAuth with roles) are needed before going live.
-- **Buyer names are not masked**, only phones and emails.
+- **Changing events and ticket types is open by default**, because the existing website and its tests depend on that contract. Set `ADMIN_REQUIRES_STAFF=true` to put create, update and delete behind the staff token (tested in `AdminRequiresStaffTest`).
+- **Claim ids count up from 1**, so `GET /api/claims/{id}` can be stepped through. Names, phones and emails are masked for non-staff, but event and status still show; a random public id (UUID) would hide even that.
+- **Every claim counts every claim:** the seat count reads all claims while holding the one lock. Fine in memory; a database count on an indexed column removes it.
 - **Event edits are not locked** (they change only the name, which claims copy when they are made).

@@ -17,9 +17,23 @@ public class TicketType {
         this.capacity = capacity;
     }
 
-    public Long getId() { return id; }
-    public Long getEventId() { return eventId; }
-    public String getName() { return name; }
-    public BigDecimal getPrice() { return price; }
-    public int getCapacity() { return capacity; }
+    public Long getId() {
+        return id;
+    }
+
+    public Long getEventId() {
+        return eventId;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public BigDecimal getPrice() {
+        return price;
+    }
+
+    public int getCapacity() {
+        return capacity;
+    }
 }

@@ -17,6 +17,7 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
@@ -35,6 +36,7 @@ import java.util.List;
  * The @ApiResponse lines only describe the API in Swagger; they do not change behaviour.
  */
 @RestController
+@RequestMapping(produces = MediaType.APPLICATION_JSON_VALUE) // a non-JSON Accept gets 406 before anything is saved
 @Tag(name = "Claims", description = "Claim a ticket, look claims up, and cancel them")
 public class ClaimController {
 
@@ -67,7 +69,7 @@ public class ClaimController {
             content = @Content(schema = @Schema(implementation = ApiError.class)))
     @ApiResponse(responseCode = "404", description = "Event or ticket type not found, or they do not belong together",
             content = @Content(schema = @Schema(implementation = ApiError.class)))
-    @ApiResponse(responseCode = "409", description = "Ticket type sold out",
+    @ApiResponse(responseCode = "409", description = "Ticket type sold out, or the event has already started",
             content = @Content(schema = @Schema(implementation = ApiError.class)))
     @ApiResponse(responseCode = "422", description = "Idempotency-Key already used for a different request",
             content = @Content(schema = @Schema(implementation = ApiError.class)))

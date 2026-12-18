@@ -94,8 +94,9 @@ Example: `POST /api/events/1/ticket-types/2/claims` means "give me one Early bir
 | Same request sent again with the same key | **200 OK**, the stored claim as it is now, the same `Location`, plus `Idempotent-Replayed: true` | Nothing new was created; the client gets the result of the first request |
 | Missing key, key that is not a UUID, or invalid body | **400 Bad Request**, with **every** failing field listed in one answer (header and body together) | The client sent bad input; listing all problems at once saves a round trip |
 | Event or ticket type not found, or the ticket type belongs to another event | **404 Not Found** | The target does not exist (same rule the existing ticket-type endpoints use) |
-| Ticket type sold out | **409 Conflict** | The request is valid, but no seats are left. Not 400, because the client did nothing wrong |
+| Ticket type sold out, or the event has already started | **409 Conflict** | The request is valid, but no seats are left. Not 400, because the client did nothing wrong |
 | Same key sent with a **different** request | **422 Unprocessable Content** | The key was reused for a different purchase; refusing is safer than guessing |
+| `Accept` header that does not allow JSON | **406 Not Acceptable**, JSON body | Refused before the claim is made, so no seat is used |
 
 **Other claim endpoints**
 
@@ -232,6 +233,9 @@ The retry-safety and conflict logic is in the **service, not the controller**, a
 
 - **Data is in memory.** Every claim, and every stored key, is lost when the app restarts. A real deployment needs a database, with a unique constraint on the key.
 - **The lock and the key index work for one running copy only.** With two copies behind a load balancer, two buyers could still take the last seat; that needs a database unique constraint on the key and a row lock or atomic update on the seat count.
+- **Changing events and ticket types is open by default** (existing contract). `ADMIN_REQUIRES_STAFF=true` puts it behind the staff token.
+- **Claim ids are sequential**, so they can be stepped through; non-staff see names, phones and emails masked, but a random public id would be safer.
+- **The seat count reads every claim under the lock.** Fine in memory; a database count removes it.
 - **Staff access is one shared token, not user accounts.** It is not tied to a person and must be replaced by real staff logins (for example OAuth with roles) before going live.
 - **Buyer names are not masked**, only phones and emails.
 

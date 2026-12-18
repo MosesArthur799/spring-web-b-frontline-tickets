@@ -4,6 +4,10 @@ import com.frontline.tickets.repository.ClaimRepository;
 import com.frontline.tickets.repository.EventRepository;
 import com.frontline.tickets.repository.TicketTypeRepository;
 import org.junit.jupiter.api.BeforeEach;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
+import org.springframework.context.annotation.Primary;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -12,6 +16,9 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.UUID;
 
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -24,7 +31,18 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
  */
 @SpringBootTest(properties = "frontline.staff-token=" + ApiTestSupport.STAFF_TOKEN)
 @AutoConfigureMockMvc
+@Import(ApiTestSupport.FixedClock.class)
 abstract class ApiTestSupport {
+
+    /** "Now" for every API test: 18 Dec 2026, noon. The seeded events are after it, so claims for them stay allowed. */
+    @TestConfiguration
+    static class FixedClock {
+        @Bean
+        @Primary
+        Clock fixedClock() {
+            return Clock.fixed(Instant.parse("2026-12-18T12:00:00Z"), ZoneOffset.UTC);
+        }
+    }
 
     static final String STAFF_HEADER = "X-Staff-Token";
     static final String STAFF_TOKEN = "test-staff";
@@ -43,7 +61,7 @@ abstract class ApiTestSupport {
     private EventRepository events;
 
     @Autowired
-    private TicketTypeRepository ticketTypes;
+    protected TicketTypeRepository ticketTypes;
 
     @Autowired
     private ClaimRepository claims;

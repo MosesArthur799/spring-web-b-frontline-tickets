@@ -1,18 +1,18 @@
 package com.frontline.tickets.service;
 
-import com.frontline.tickets.dto.ClaimRequest;
 import com.frontline.tickets.dto.ClaimResponse;
 import com.frontline.tickets.exception.IdempotencyKeyReusedException;
 import com.frontline.tickets.exception.SoldOutException;
 import com.frontline.tickets.repository.ClaimRepository;
-import com.frontline.tickets.repository.EventRepository;
-import com.frontline.tickets.repository.TicketTypeRepository;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 
 import java.util.UUID;
+
+import static com.frontline.tickets.service.ClaimRequests.AMA;
+import static com.frontline.tickets.service.ClaimRequests.KOFI;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -23,11 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 @ExtendWith(OutputCaptureExtension.class)
 class ClaimServiceTest {
 
-    private static final ClaimRequest AMA = new ClaimRequest("Ama Mensah", "+233241234567", "Ama@Example.com");
-    private static final ClaimRequest KOFI = new ClaimRequest("Kofi Boateng", "0201234567", "kofi@example.com");
-
-    private final ClaimService service = new ClaimService(
-            new ClaimRepository(), new TicketTypeRepository(), new EventRepository(), new InventoryLock());
+    private final ClaimService service = ClaimRequests.newService(new ClaimRepository());
 
     private static String newKey() {
         return UUID.randomUUID().toString();

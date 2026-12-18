@@ -5,6 +5,7 @@ import com.frontline.tickets.dto.EventResponse;
 import com.frontline.tickets.exception.NotFoundException;
 import com.frontline.tickets.model.Event;
 import com.frontline.tickets.repository.EventRepository;
+import com.frontline.tickets.repository.TicketTypeRepository;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
@@ -13,10 +14,12 @@ import java.util.List;
 public class EventService {
 
     private final EventRepository events;
+    private final TicketTypeRepository ticketTypes;
     private final InventoryLock inventoryLock;
 
-    public EventService(EventRepository events, InventoryLock inventoryLock) {
+    public EventService(EventRepository events, TicketTypeRepository ticketTypes, InventoryLock inventoryLock) {
         this.events = events;
+        this.ticketTypes = ticketTypes;
         this.inventoryLock = inventoryLock;
     }
 
@@ -37,10 +40,15 @@ public class EventService {
         return toResponse(events.save(new Event(id, r.name(), r.venue(), r.startsAt())));
     }
 
-    /** Uses the claim lock, so an event cannot disappear in the middle of a claim (see InventoryLock). */
+    /**
+     * Deletes the event and its ticket types; their claims are kept (they are receipts). Uses the
+     * claim lock, so an event cannot disappear in the middle of a claim (see InventoryLock).
+     */
     public void delete(Long id) {
+        // Shared with ClaimService; it protects one running copy of the app only (one JVM).
         synchronized (inventoryLock) {
             find(id);
+            ticketTypes.deleteByEventId(id);
             events.deleteById(id);
         }
     }

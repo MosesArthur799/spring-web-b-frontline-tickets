@@ -1,14 +1,20 @@
 package com.frontline.tickets;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.http.MediaType;
 
 import static org.hamcrest.Matchers.endsWith;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.hamcrest.Matchers.hasItem;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 // Claim a ticket: the happy paths, staff access and every error path except retries (see ClaimRetryTest).
+@ExtendWith(OutputCaptureExtension.class)
 class ClaimApiTest extends ApiTestSupport {
 
     // ---- happy paths ----
@@ -25,7 +31,7 @@ class ClaimApiTest extends ApiTestSupport {
                 .andExpect(jsonPath("$.eventName").value("Highlife Night"))
                 .andExpect(jsonPath("$.ticketTypeName").value("Early bird"))
                 .andExpect(jsonPath("$.price").value(100.0))
-                .andExpect(jsonPath("$.buyerName").value("Ama Mensah"))
+                .andExpect(jsonPath("$.buyerName").value("Ama M."))
                 .andExpect(jsonPath("$.buyerPhone").value("********4567"))
                 .andExpect(jsonPath("$.buyerEmail").value("a***@example.com"))
                 .andExpect(jsonPath("$.status").value("ACTIVE"))
@@ -100,11 +106,12 @@ class ClaimApiTest extends ApiTestSupport {
 
         mockMvc.perform(get("/api/claims/1"))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.buyerName").value("Ama Mensah"))
+                .andExpect(jsonPath("$.buyerName").value("Ama M."))
                 .andExpect(jsonPath("$.buyerPhone").value("********4567"))
                 .andExpect(jsonPath("$.buyerEmail").value("a***@example.com"));
 
         mockMvc.perform(asStaff(get("/api/claims/1")))
+                .andExpect(jsonPath("$.buyerName").value("Ama Mensah"))
                 .andExpect(jsonPath("$.buyerPhone").value("233241234567"))
                 .andExpect(jsonPath("$.buyerEmail").value("ama@example.com"));
     }
@@ -219,6 +226,29 @@ class ClaimApiTest extends ApiTestSupport {
         claim(EARLY_BIRD, key, AMA).andExpect(status().isCreated());
     }
 
+    @Test
+    void aRefusedClaimIsLoggedWithItsPathAndKeyButNotTheBuyer(CapturedOutput output) throws Exception {
+        String key = newKey();
+        claim(EARLY_BIRD, key, "{\"buyerName\":\"\",\"buyerPhone\":\"0241234567\",\"buyerEmail\":\"esi@example.com\"}")
+                .andExpect(status().isBadRequest());
+
+        String log = output.getOut();
+        assertTrue(log.contains("Refused request: 400"));
+        assertTrue(log.contains("POST " + EARLY_BIRD + ", key " + key));
+        assertFalse(log.contains("esi@example.com"), "no buyer details in the log");
+    }
+
+    @Test
+    void anAcceptHeaderWithoutJsonGets406AndNothingIsSaved() throws Exception {
+        mockMvc.perform(post(EARLY_BIRD).header("Idempotency-Key", newKey())
+                        .contentType(MediaType.APPLICATION_JSON).accept(MediaType.APPLICATION_XML).content(AMA))
+                .andExpect(status().isNotAcceptable())
+                .andExpect(content().contentType(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.status").value(406));
+
+        mockMvc.perform(asStaff(get(EARLY_BIRD))).andExpect(jsonPath("$.length()").value(0));
+    }
+
     // ---- 404 ----
 
     @Test
@@ -259,6 +289,20 @@ class ClaimApiTest extends ApiTestSupport {
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.status").value(409))
                 .andExpect(jsonPath("$.message").value("Ticket type 3 is sold out"));
+    }
+
+    @Test
+    void refusesAClaimForAnEventThatHasAlreadyStarted() throws Exception {
+        mockMvc.perform(post("/api/events").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Old show\",\"venue\":\"Accra\",\"startsAt\":\"2000-01-01T20:00:00\"}"))
+                .andExpect(status().isCreated());
+        mockMvc.perform(post("/api/events/3/ticket-types").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Standard\",\"price\":50.00,\"capacity\":10}"))
+                .andExpect(status().isCreated());
+
+        claim("/api/events/3/ticket-types/4/claims", newKey(), AMA)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.message").value("Event 3 has already started"));
     }
 
     @Test

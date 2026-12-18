@@ -15,8 +15,19 @@ public class Event {
         this.startsAt = startsAt;
     }
 
-    public Long getId() { return id; }
-    public String getName() { return name; }
-    public String getVenue() { return venue; }
-    public LocalDateTime getStartsAt() { return startsAt; }
+    public Long getId() {
+        return id;
+    }
+
+    public String getName() {
+        return name;
+    }
+
+    public String getVenue() {
+        return venue;
+    }
+
+    public LocalDateTime getStartsAt() {
+        return startsAt;
+    }
 }

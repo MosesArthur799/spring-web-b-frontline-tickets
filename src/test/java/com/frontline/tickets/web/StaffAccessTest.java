@@ -11,7 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 // Who counts as staff.
 class StaffAccessTest {
 
-    private final StaffAccess staff = new StaffAccess("box-office");
+    private final StaffAccess staff = new StaffAccess("box-office", false);
 
     @Test
     void onlyTheRightTokenIsStaff() {
@@ -23,7 +23,7 @@ class StaffAccessTest {
 
     @Test
     void withNoTokenConfiguredNobodyIsStaff() {
-        StaffAccess switchedOff = new StaffAccess("");
+        StaffAccess switchedOff = new StaffAccess("", false);
 
         assertFalse(switchedOff.isStaff(""));
         assertThrows(UnauthorizedException.class, () -> switchedOff.requireStaff(""));
@@ -33,5 +33,15 @@ class StaffAccessTest {
     void requireStaffThrowsOnlyForNonStaff() {
         assertDoesNotThrow(() -> staff.requireStaff("box-office"));
         assertThrows(UnauthorizedException.class, () -> staff.requireStaff("guess"));
+    }
+
+    @Test
+    void theAdminSwitchDecidesWhetherEventChangesNeedStaff() {
+        StaffAccess open = new StaffAccess("box-office", false);
+        StaffAccess locked = new StaffAccess("box-office", true);
+
+        assertDoesNotThrow(() -> open.requireStaffForAdmin(null));
+        assertThrows(UnauthorizedException.class, () -> locked.requireStaffForAdmin(null));
+        assertDoesNotThrow(() -> locked.requireStaffForAdmin("box-office"));
     }
 }

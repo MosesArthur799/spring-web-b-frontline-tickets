@@ -1,10 +1,7 @@
 package com.frontline.tickets.service;
 
-import com.frontline.tickets.dto.ClaimRequest;
 import com.frontline.tickets.exception.SoldOutException;
 import com.frontline.tickets.repository.ClaimRepository;
-import com.frontline.tickets.repository.EventRepository;
-import com.frontline.tickets.repository.TicketTypeRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -16,6 +13,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 
+import static com.frontline.tickets.service.ClaimRequests.AMA;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 
@@ -26,7 +24,6 @@ class ClaimServiceConcurrencyTest {
     private static final int THREADS = 20;
     private static final int CONFERENCE_PASS_SEATS = 5;
     private static final long WAIT_MILLIS = 10_000;
-    private static final ClaimRequest AMA = new ClaimRequest("Ama Mensah", "0241234567", "ama@example.com");
 
     private ClaimRepository claims;
     private ClaimService service;
@@ -34,7 +31,7 @@ class ClaimServiceConcurrencyTest {
     @BeforeEach
     void setUp() {
         claims = new ClaimRepository();
-        service = new ClaimService(claims, new TicketTypeRepository(), new EventRepository(), new InventoryLock());
+        service = ClaimRequests.newService(claims);
     }
 
     /**

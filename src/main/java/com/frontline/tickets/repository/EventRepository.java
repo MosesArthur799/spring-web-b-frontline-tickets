@@ -33,9 +33,13 @@ public class EventRepository {
         return store.values().stream().sorted(Comparator.comparing(Event::getId)).toList();
     }
 
-    public Optional<Event> findById(Long id) { return Optional.ofNullable(store.get(id)); }
+    public Optional<Event> findById(Long id) {
+        return Optional.ofNullable(store.get(id));
+    }
 
-    public boolean existsById(Long id) { return store.containsKey(id); }
+    public boolean existsById(Long id) {
+        return store.containsKey(id);
+    }
 
     public Event save(Event e) {
         Long id = e.getId() != null ? e.getId() : sequence.incrementAndGet();
@@ -44,5 +48,7 @@ public class EventRepository {
         return saved;
     }
 
-    public void deleteById(Long id) { store.remove(id); }
+    public void deleteById(Long id) {
+        store.remove(id);
+    }
 }
