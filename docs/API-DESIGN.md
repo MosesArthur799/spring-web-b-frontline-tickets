@@ -1,6 +1,6 @@
 # API Design Note: Claim a Ticket
 
-Design check-in for the claim-a-ticket feature, written **before** any code changes.
+Design check-in for the claim-a-ticket feature, written **before** any feature code changes. Revised after review (snapshots, top-level lookup, cancellation, lock scope, exact matching rules, known limits, test plan).
 
 ## 1. Resource model
 
@@ -16,71 +16,97 @@ There are three things, and each one sits inside the one before it:
 
 **Why the new resource is called "Claim":** it uses the business's own words ("claim-a-ticket feature", "claim history"), and it avoids confusion with the existing **ticket types**.
 
-**Why claims belong to a ticket type, not the event:** the number of seats is stored on the ticket type, so "sold out" is checked per kind of ticket. Early bird can be sold out while General admission still has seats.
+**Why claims are made under a ticket type, not the event:** the number of seats is stored on the ticket type, so "sold out" is checked per kind of ticket. Early bird can be sold out while General admission still has seats.
 
 **Tiers that are coming (Standard, VIP):** each tier is simply another ticket type with its own price and seats. The claim feature needs **no change** when they arrive.
 
-**Claims are never deleted, and their details are never edited.** Like a receipt book, we only add new entries, so a disputed purchase can always be reconstructed. (The planned cancellation in section 7 is recorded *alongside* the claim, with its own time; it does not erase anything.)
+**A claim is a receipt: it copies what was bought.** The existing ticket type `PUT` can change a ticket type's name and price, and the event `PUT` can rename the event. So when a claim is made, it copies the **event name**, the **ticket type name** and the **price** at that moment, and keeps them forever. Years later the claim still shows what the buyer actually paid, which is what a price dispute needs.
+
+**Claims are never deleted.** Their buyer details, copied names, price and claim time never change. The only change a claim can ever have is a **one-way cancellation** (section 7): its status goes from `ACTIVE` to `CANCELLED` once, with the time it happened, and it can never go back.
+
+**What happens when an event or ticket type is deleted:** the existing `DELETE` endpoints keep working as they do today (this feature does not change them). The claims under it are **kept**, and still show the copied event name, ticket type name and price. They can no longer be reached through the nested history URI (that returns 404, because the parent is gone), but they are still reachable through the **top-level claim URIs** in section 2: by claim id, or by buyer email. New claims for a deleted ticket type get 404.
 
 ## 2. Endpoints (all new; existing endpoints are unchanged)
 
 | Verb | URI | Purpose |
 |---|---|---|
 | POST | `/api/events/{eventId}/ticket-types/{ticketTypeId}/claims` | Claim one ticket |
-| GET | `/api/events/{eventId}/ticket-types/{ticketTypeId}/claims` | Claim history for that ticket type, oldest first |
-| GET | `/api/events/{eventId}/ticket-types/{ticketTypeId}/claims/{claimId}` | One claim (where the `Location` header points) |
+| GET | `/api/events/{eventId}/ticket-types/{ticketTypeId}/claims` | Claim history for that ticket type, oldest first (cancelled claims included) |
+| GET | `/api/claims/{claimId}` | One claim, even if its event or ticket type was deleted. This is where `Location` points |
+| GET | `/api/claims?buyerEmail={email}` | All claims for one buyer, oldest first, so a disputed purchase can be found without knowing an id |
+| POST | `/api/claims/{claimId}/cancellation` | Cancel a claim (the improvement, section 7) |
 
 Example: `POST /api/events/1/ticket-types/2/claims` means "give me one Early bird ticket for Highlife Night".
 
-The POST and the history GET share the same URI; the verb decides the action (add vs list).
+**Why two places:** a claim is *made* under its ticket type, because that is where the seats are. It is *looked up* at the top level, because a claim must stay reachable after its event or ticket type is deleted.
 
-**No PUT and no DELETE on claims.** The founder needs the claim history kept so a disputed purchase can always be reconstructed. If a claim could be edited or deleted, that record could change or disappear.
-
-*Alternative considered:* allowing updates while keeping every old version (an audit trail). Not chosen, because nothing in the brief needs a claim to be edited. The same idea is used for the planned improvement below (cancellation recorded as history, not a delete).
+**No PUT and no DELETE on claims.** The founder needs the claim history kept so a disputed purchase can always be reconstructed. If a claim could be edited or deleted, that record could change or disappear. Cancellation is a separate, one-way action that keeps the claim.
 
 ## 3. Request and response
 
-**Request body (POST)**
+**Request body (POST a claim)**
 
-| Field | Required | Rule | Why |
+| Field | Required | Rule | Stored and compared as |
 |---|---|---|---|
-| `buyerName` | Yes | Not blank | To know who claimed the ticket |
-| `buyerPhone` | Yes | Not blank; digits, optional leading `+` | To reach the buyer if something goes wrong |
-| `buyerEmail` | Yes | Valid email; stored in lowercase | To identify the buyer (names are not unique) |
+| `buyerName` | Yes | Not blank after trimming; at most 100 characters | Trimmed; compared **ignoring case** |
+| `buyerPhone` | Yes | After trimming: an optional leading `+` followed by 9 to 15 digits, nothing else (no spaces or dashes) | The digits only, with the leading `+` removed. `+233241234567` is stored as `233241234567` |
+| `buyerEmail` | Yes | A valid email after trimming | Trimmed and **lowercased** |
 
 - The event and ticket type come from the URL, not the body.
 - **One claim = one ticket = one seat.** A buyer who wants two tickets makes two claims.
 - **The email is not unique.** One buyer may claim several tickets; blocking that would lose sales.
-- The purchase reference used for retries is sent as a **header**, not in the body (see section 5).
+- Phone numbers are **not** converted between local and international forms: `0241234567` and `+233241234567` are different values.
+- The purchase reference used for retries is sent as a **header**, not in the body (section 5).
 
-**Response body (201 and 200)**
+**Response body (every claim endpoint)**
 
 ```json
 {
   "id": 7,
   "eventId": 1,
   "ticketTypeId": 2,
+  "eventName": "Highlife Night",
+  "ticketTypeName": "Early bird",
+  "price": 100.00,
   "buyerName": "Ama Mensah",
-  "buyerPhone": "0241234567",
+  "buyerPhone": "233241234567",
   "buyerEmail": "ama@example.com",
-  "claimedAt": "2026-12-17T10:15:30Z"
+  "status": "ACTIVE",
+  "claimedAt": "2026-12-17T10:15:30Z",
+  "cancelledAt": null
 }
 ```
 
-- Request and response use **DTOs**; the internal `Claim` model never leaves the controller.
+- `eventName`, `ticketTypeName` and `price` are the copies made when the claim was created (section 1).
+- `status` is `ACTIVE` or `CANCELLED`; `cancelledAt` is `null` until the claim is cancelled.
+- Request and response use **DTOs**; the internal `Claim` model never leaves the service. The idempotency key is not returned.
 - Errors keep the API's existing error shape: `{ timestamp, status, error, message, fields }`.
 
 ## 4. Status codes
 
+**POST a claim**
+
 | Situation | Status | Reason |
 |---|---|---|
-| New claim issued | **201 Created** + `Location: …/claims/{claimId}` | A new resource was created; `Location` tells the client where it lives |
-| Same request sent again (a retry with the same purchase reference) | **200 OK**, the original claim, the same `Location`, plus header `Idempotent-Replayed: true` | Nothing new was created; the client gets the result of the first request |
-| Missing or badly formed purchase reference, or invalid body | **400 Bad Request**, with the failing fields listed | The client sent bad input |
-| Event or ticket type not found, or the ticket type belongs to another event | **404 Not Found** | The target does not exist (same rule the existing ticket-type endpoints already use) |
-| Ticket type sold out | **409 Conflict** | The request itself is valid, but it conflicts with the current state: no seats left. Not 400, because the client did nothing wrong |
-| Same purchase reference sent with a **different** request (other buyer details or other ticket type) | **422 Unprocessable Content** | The reference was reused for a different purchase; refusing is safer than guessing which one is meant |
-| GET a claim that does not exist | **404 Not Found** | |
+| New claim issued | **201 Created** + `Location: /api/claims/{claimId}` | A new resource was created; `Location` tells the client where it lives |
+| Same request sent again with the same key | **200 OK**, the stored claim as it is now, the same `Location`, plus `Idempotent-Replayed: true` | Nothing new was created; the client gets the result of the first request |
+| Missing key, key that is not a UUID, or invalid body | **400 Bad Request**, with the failing fields listed | The client sent bad input |
+| Event or ticket type not found, or the ticket type belongs to another event | **404 Not Found** | The target does not exist (same rule the existing ticket-type endpoints use) |
+| Ticket type sold out | **409 Conflict** | The request is valid, but no seats are left. Not 400, because the client did nothing wrong |
+| Same key sent with a **different** request | **422 Unprocessable Content** | The key was reused for a different purchase; refusing is safer than guessing |
+
+**Other claim endpoints**
+
+| Situation | Status |
+|---|---|
+| GET a claim by id that exists | **200** |
+| GET a claim by id that does not exist | **404** |
+| GET by buyer email | **200** with a list (empty if none) |
+| GET by buyer email without the `buyerEmail` parameter | **400** |
+| GET history when the event or ticket type does not exist (or was deleted) | **404** |
+| Cancel an active claim | **200**, the claim with `status: CANCELLED` and `cancelledAt` set |
+| Cancel a claim that is already cancelled | **200**, the claim unchanged (the first `cancelledAt` is kept) |
+| Cancel a claim that does not exist | **404** |
 
 ## 5. Same request sent twice (retry safety)
 
@@ -88,16 +114,22 @@ The POST and the history GET share the same URI; the verb decides the action (ad
 
 **The mechanism: a purchase reference in an `Idempotency-Key` header.**
 
-- The client creates one unique key (a UUID) per purchase and sends it with the POST.
+- The client creates one key per purchase and sends it with the POST.
 - If the browser retries, it sends the **same key** again.
 - The server stores the key with the claim it created, so it can recognise a repeat.
 - The key is **required**: a POST without it gets **400**.
 
 **Key rules**
 
-- **Format:** any non-blank text up to 64 characters; a UUID is recommended. Anything else gets **400**.
-- **What counts as "the same request":** the same event, the same ticket type, and the same buyer name, phone and email (email compared in lowercase). If any of these differ, it is a different request.
-- **Scope:** one key belongs to one purchase across the whole API. The same key sent for a different ticket type counts as a different request, so it gets **422**.
+- **Format:** the key **must be a UUID** (for example `3f1c2a9e-7b4d-4e8a-9c1f-5d6e7a8b9c0d`). Anything else gets **400**. It is stored in lowercase, so upper and lower case versions of the same UUID are the same key.
+- **What counts as "the same request":** all of these match, after the clean-up in section 3:
+  - the same event id and ticket type id
+  - the same buyer name (trimmed, ignoring case)
+  - the same phone (digits only, leading `+` removed)
+  - the same email (trimmed, lowercased)
+
+  If any of these differ, it is a different request.
+- **Scope:** one key belongs to one purchase across the whole API. The same key sent for a different ticket type is a different request, so it gets **422**.
 - **How long it is kept:** the key is stored with its claim, and claims are never deleted, so the key is remembered for as long as the claim exists. (Stripe, by comparison, forgets keys after 24 hours.)
 
 **Assumptions about the client (the website)**
@@ -110,11 +142,11 @@ The POST and the history GET share the same URI; the verb decides the action (ad
 
 1. Check the header and body are valid → otherwise **400**.
 2. Look up the key:
-   - seen before **with the same request** → return the stored claim, **200**. No new ticket, no seat used.
+   - seen before **with the same request** → return the stored claim as it is now, **200**. No new claim, no seat used.
    - seen before **with a different request** → **422**.
 3. Check the event and ticket type exist and belong together → otherwise **404**.
-4. Count the active (not cancelled) claims for that ticket type. If it has reached the number of seats → **409**.
-5. Save the new claim together with its key → **201** + `Location`.
+4. Count the **active** claims for that ticket type. If it has reached the number of seats → **409**.
+5. Copy the event name, ticket type name and price, save the new claim with its key → **201** + `Location`.
 
 **Exact state after a retry**
 
@@ -123,10 +155,18 @@ The POST and the history GET share the same URI; the verb decides the action (ad
 | First request | 1 (id 7) | 1 | 201, claim 7 |
 | Retry, same key | still 1 (id 7) | still 1 | 200, the same claim 7 |
 
-- If the ticket type sells out between the first request and the retry, the retry still gets **200** with claim 7, because the buyer already owns that ticket.
-- A request that failed (400, 404 or 409) stores nothing, so retrying it is treated as a brand-new request.
+- **Retry after the ticket type sold out:** **200** with claim 7, because step 2 comes before step 4 and the buyer already owns that ticket.
+- **Retry after the event or ticket type was deleted:** **200** with claim 7, because step 2 comes before step 3. The claim still exists and its `Location` (`/api/claims/7`) still works.
+- **Retry after the claim was cancelled:** **200** with claim 7 showing `status: CANCELLED`. A retry **never revives** a cancelled claim and never creates a new one. A buyer who wants a ticket again after cancelling must start a **new purchase with a new key**.
+- A request that failed (400, 404, 409 or 422) stores nothing, so retrying it is treated as a brand-new request.
 
-**Two requests at the same moment:** steps 2 to 5 run as one locked (`synchronized`) step in the service, so two buyers can never both take the last seat, and two copies of the same key can never create two claims. A second copy that arrives while the first is still being processed simply waits, then gets the **200** replay. (The IETF Idempotency-Key draft suggests **409** for "same key still in progress"; the lock means that case never reaches the client, so **409** in this API only ever means "sold out".)
+**Two requests at the same moment:** steps 2 to 5 run as one locked (`synchronized`) step in `ClaimService`, so two buyers can never both take the last seat, and two copies of the same key can never create two claims. A second copy that arrives while the first is still being processed simply waits, then gets the **200** replay. (The IETF Idempotency-Key draft suggests **409** for "same key still in progress"; the lock means that case never reaches the client, so **409** in this API only ever means "sold out".)
+
+**What the lock covers, and what it does not:**
+
+- **Covered:** creating a claim and cancelling a claim. Both run under the same lock, so a seat count is never read while another claim or cancellation is half done.
+- **Not covered:** the existing ticket type and event `PUT` and `DELETE`, which live in other services and are not changed by this feature. One of those can change a capacity or delete a ticket type at the same moment a claim is being made. **This is accepted**: those are rare staff actions, and the worst case is one claim checked against the capacity from a moment earlier, or one claim saved just as its ticket type is deleted (it stays reachable at `/api/claims/{id}`).
+- **Capacity cut below the claims already made** (for example 50 seats, 40 claims, then capacity changed to 30): the 40 claims **stay valid**, and **every new claim gets 409** until active claims fall below the new capacity (through cancellations).
 
 **Why this mechanism**
 
@@ -141,9 +181,9 @@ The POST and the history GET share the same URI; the verb decides the action (ad
 
 | Layer | Job in this feature |
 |---|---|
-| `ClaimController` | HTTP only: read the path ids, the `Idempotency-Key` header and the validated body; call the service; turn the result into 201 or 200 with `Location` |
-| `ClaimService` | **All the rules:** the key lookup (replay or 422), event and ticket type checks (404), the seat count (409), and the lock that makes them one step |
-| `ClaimRepository` | Storage only: save a claim, find by id, find by key, list and count by ticket type |
+| `ClaimController` | HTTP only: read the path ids, the `Idempotency-Key` header, the query parameter and the validated body; call the service; turn the result into 201 or 200 with `Location` |
+| `ClaimService` | **All the rules:** cleaning up the buyer details, the key lookup (replay or 422), event and ticket type checks (404), the seat count (409), copying names and price, cancellation, and the lock that makes them one step |
+| `ClaimRepository` | Storage only: save a claim, find by id, find by key, find by buyer email, list and count by ticket type |
 
 The retry-safety and conflict logic is in the **service, not the controller**, as the brief requires.
 
@@ -153,10 +193,62 @@ The retry-safety and conflict logic is in the **service, not the controller**, a
 
 **Maturity:** Richardson level 2: resources with their own URIs, the right HTTP verbs, and meaningful status codes.
 
-## 7. Impact on existing behaviour, and planned improvement
+## 7. Improvement: cancel a claim
+
+**Endpoint:** `POST /api/claims/{claimId}/cancellation`, with no body.
+
+**What it does:**
+
+- The claim's `status` changes from `ACTIVE` to `CANCELLED`, and `cancelledAt` is set to the current time.
+- Nothing else on the claim changes, and the claim is never deleted.
+- The seat is freed: seats left = capacity − **active** claims.
+- A cancelled claim can **never** become active again.
+
+**Status codes:** 200 with the cancelled claim; 200 with the claim unchanged if it was already cancelled (cancelling twice is safe); 404 if the claim does not exist. It works even if the event or ticket type was deleted.
+
+**Why POST to a `cancellation` sub-resource, not DELETE or PUT:** DELETE would suggest the claim disappears, and PUT would suggest any field can be edited. Neither is true. Posting a cancellation records one specific, one-way event.
+
+**Business value:** unused seats can be resold, and every step stays traceable for disputes.
+
+## 8. Impact on existing behaviour
 
 - No existing URI, request, response or status code changes. All 12 existing tests must keep passing.
-- New error cases reuse the existing `GlobalExceptionHandler` and its error shape.
-- **Planned improvement: cancel a claim** (`POST …/claims/{claimId}/cancellation`). A claim is never deleted; a cancellation is recorded with the time it happened, and the seat is freed for someone else (seats left = capacity − active claims). Cancelling twice changes nothing. Business value: unused seats can be resold, and every step stays traceable for disputes. Its exact design will be added to this note before it is built.
+- New error cases (409, 422, and 400 for the key) reuse the existing `GlobalExceptionHandler` and its error shape.
 
+## 9. Known limits
+
+- **Data is in memory.** Every claim, and every stored key, is lost when the app restarts. A real deployment needs a database, with a unique constraint on the key.
+- **The lock works for one running copy only.** `synchronized` protects one app process. With two copies behind a load balancer, two buyers could still take the last seat; that needs a database transaction or row lock instead.
+- **No authentication.** The claim history and the email lookup show buyers' names, phones and emails to anyone who calls them. Before going live they must be limited to staff.
+- **The lock does not cover the existing ticket type edits and deletes** (section 5). Accepted for now.
+
+## 10. Test plan
+
+**Happy paths**
+
+- POST a claim → 201, `Location: /api/claims/{id}`, body has the copied event name, ticket type name and price, and `status: ACTIVE`.
+- GET by id, GET by buyer email, GET history → 200 with the claim.
+- Change the ticket type's price with the existing PUT after a claim → the claim still shows the old price.
+
+**Error paths**
+
+- Missing key, key that is not a UUID, blank name, bad phone, bad email → 400 with field details.
+- Unknown event, unknown ticket type, ticket type of another event → 404.
+- Ticket type with 5 seats and 5 claims → 409.
+- Same key with a different buyer → 422.
+- GET a claim that does not exist; cancel a claim that does not exist → 404.
+
+**Retry and concurrency**
+
+- Same key sent twice → first 201, then 200 with the same id and `Idempotent-Replayed: true`; only 1 claim stored.
+- **Many threads with the same key** at once → exactly 1 claim stored; all responses carry the same claim id.
+- **Many threads with different keys on N seats** (for example 20 threads on the 5-seat Conference pass) → exactly N claims (5) and the rest get 409.
+- **The same key for two ticket types** → first 201, second 422.
+- **Retry after the ticket type sells out** → 200 with the original claim, not 409.
+- **Retry after a delete** of the ticket type → 200 with the original claim; `GET /api/claims/{id}` still works.
+- **Cancel followed by a late retry** → 200 with the claim still `CANCELLED`; no new claim; seat count unchanged.
+- Cancel twice → both 200, `cancelledAt` unchanged. Cancel frees a seat: on a sold-out ticket type, cancel one claim, then a new key → 201.
+- Capacity cut below claims made → existing claims still returned; new claim → 409.
+
+**Existing tests:** all 12 still pass.
 
