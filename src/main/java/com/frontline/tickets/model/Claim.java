@@ -48,7 +48,7 @@ public class Claim {
     }
 
     /** A copy of this claim marked as cancelled at the given time; every other value is kept. */
-    public Claim cancelledAt(Instant when) {
+    public Claim withCancellation(Instant when) {
         return new Claim(id, eventId, ticketTypeId, eventName, ticketTypeName, price,
                 buyerName, buyerPhone, buyerEmail, ClaimStatus.CANCELLED, claimedAt, when, idempotencyKey);
     }

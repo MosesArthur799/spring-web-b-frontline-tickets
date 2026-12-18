@@ -11,6 +11,7 @@ import org.springframework.test.web.servlet.ResultActions;
 
 import java.util.UUID;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -56,7 +57,7 @@ class ClaimCancellationTest {
         String first = cancel(1).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         String second = cancel(1).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
 
-        org.junit.jupiter.api.Assertions.assertEquals(first, second);
+        assertEquals(first, second);
     }
 
     @Test

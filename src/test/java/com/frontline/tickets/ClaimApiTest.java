@@ -8,10 +8,12 @@ import org.springframework.http.MediaType;
 import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 
 import java.util.UUID;
 
 import static org.hamcrest.Matchers.endsWith;
+import static org.hamcrest.Matchers.hasItem;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
@@ -29,7 +31,7 @@ class ClaimApiTest {
     private MockMvc mockMvc;
 
     private ResultActions claim(String uri, String key, String body) throws Exception {
-        var request = post(uri).contentType(MediaType.APPLICATION_JSON).content(body);
+        MockHttpServletRequestBuilder request = post(uri).contentType(MediaType.APPLICATION_JSON).content(body);
         if (key != null) {
             request.header("Idempotency-Key", key);
         }
@@ -112,7 +114,12 @@ class ClaimApiTest {
                 .andExpect(jsonPath("$.paths['/api/events/{eventId}/ticket-types/{ticketTypeId}/claims'].post.responses['409']").exists())
                 .andExpect(jsonPath("$.paths['/api/claims/{claimId}'].get").exists())
                 .andExpect(jsonPath("$.paths['/api/claims'].get").exists())
-                .andExpect(jsonPath("$.paths['/api/claims/{claimId}/cancellation'].post").exists());
+                .andExpect(jsonPath("$.paths['/api/claims/{claimId}/cancellation'].post").exists())
+                .andExpect(jsonPath("$.paths['/api/events/{eventId}/ticket-types/{ticketTypeId}/claims'].post.responses['201'].headers.Location").exists())
+                .andExpect(jsonPath("$.paths['/api/events/{eventId}/ticket-types/{ticketTypeId}/claims'].post.responses['409'].content.*.schema['$ref']")
+                        .value(hasItem(endsWith("/ApiError"))))
+                .andExpect(jsonPath("$.paths['/api/claims/{claimId}'].get.responses['404']").exists())
+                .andExpect(jsonPath("$.info.title").value("Frontline Tickets API"));
     }
 
     // ---- 400 ----
@@ -149,10 +156,58 @@ class ClaimApiTest {
     }
 
     @Test
+    void reportsABadBodyAndAMissingKeyTogether() throws Exception {
+        claim(EARLY_BIRD, null, "{\"buyerName\":\"\",\"buyerPhone\":\"0241234567\",\"buyerEmail\":\"a@b.com\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fields.buyerName").exists())
+                .andExpect(jsonPath("$.fields['Idempotency-Key']").value("Idempotency-Key header is required"));
+    }
+
+    @Test
+    void rejectsAnEmailWithoutADomainDot() throws Exception {
+        claim(EARLY_BIRD, newKey(), "{\"buyerName\":\"Ama\",\"buyerPhone\":\"0241234567\",\"buyerEmail\":\"ama@x\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fields.buyerEmail").exists());
+    }
+
+    @Test
     void emailLookupWithoutTheParameterIsABadRequest() throws Exception {
         mockMvc.perform(get("/api/claims"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fields.buyerEmail").exists());
+    }
+
+    @Test
+    void emailLookupWithABlankParameterIsABadRequest() throws Exception {
+        mockMvc.perform(get("/api/claims").param("buyerEmail", "  "))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fields.buyerEmail").exists());
+    }
+
+    @Test
+    void anIdThatIsNotANumberIsABadRequestInTheErrorShape() throws Exception {
+        mockMvc.perform(get("/api/claims/abc"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.fields.claimId").value("must be a whole number"));
+    }
+
+    // ---- other HTTP errors keep the same error shape ----
+
+    @Test
+    void aWrongMethodGives405InTheErrorShape() throws Exception {
+        mockMvc.perform(delete("/api/claims/1"))
+                .andExpect(status().isMethodNotAllowed())
+                .andExpect(jsonPath("$.status").value(405))
+                .andExpect(jsonPath("$.error").value("Method Not Allowed"));
+    }
+
+    @Test
+    void aWrongContentTypeGives415InTheErrorShape() throws Exception {
+        mockMvc.perform(post(EARLY_BIRD).header("Idempotency-Key", newKey())
+                        .contentType(MediaType.TEXT_PLAIN).content("hello"))
+                .andExpect(status().isUnsupportedMediaType())
+                .andExpect(jsonPath("$.status").value(415));
     }
 
     @Test

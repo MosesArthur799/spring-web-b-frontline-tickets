@@ -6,6 +6,7 @@ import org.junit.jupiter.api.Test;
 
 import java.math.BigDecimal;
 import java.time.Instant;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -28,7 +29,7 @@ class ClaimRepositoryTest {
     @Test
     void savingAnExistingClaimKeepsItsId() {
         Claim saved = repository.save(claim(2L, "a@x.com", "k1"));
-        Claim cancelled = repository.save(saved.cancelledAt(Instant.now()));
+        Claim cancelled = repository.save(saved.withCancellation(Instant.now()));
 
         assertEquals(saved.getId(), cancelled.getId());
         assertEquals(ClaimStatus.CANCELLED, repository.findById(saved.getId()).orElseThrow().getStatus());
@@ -40,7 +41,7 @@ class ClaimRepositoryTest {
         repository.save(claim(1L, "a@x.com", "k2"));
         repository.save(claim(2L, "a@x.com", "k3"));
 
-        var found = repository.findByTicketTypeId(2L);
+        List<Claim> found = repository.findByTicketTypeId(2L);
         assertEquals(2, found.size());
         assertEquals(1L, found.get(0).getId());
         assertEquals(3L, found.get(1).getId());
@@ -61,7 +62,7 @@ class ClaimRepositoryTest {
     void countsOnlyActiveClaims() {
         Claim first = repository.save(claim(2L, "a@x.com", "k1"));
         repository.save(claim(2L, "a@x.com", "k2"));
-        repository.save(first.cancelledAt(Instant.now()));
+        repository.save(first.withCancellation(Instant.now()));
 
         assertEquals(1, repository.countActiveByTicketTypeId(2L));
     }

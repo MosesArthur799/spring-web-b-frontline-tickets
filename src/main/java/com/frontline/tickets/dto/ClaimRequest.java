@@ -13,8 +13,10 @@ public record ClaimRequest(
         @NotBlank @Size(max = 100) String buyerName,
         @NotBlank @Pattern(regexp = "\\+?[0-9]{9,15}",
                 message = "must be an optional leading + followed by 9 to 15 digits") String buyerPhone,
-        @NotBlank @Email String buyerEmail) {
+        @NotBlank @Email(regexp = ".+@[^@]+\\.[^@]+", message = "must be a valid email, for example ama@example.com")
+        String buyerEmail) {
 
+    // Runs every time a ClaimRequest is created (when the JSON is read), before validation.
     public ClaimRequest {
         buyerName = trim(buyerName);
         buyerPhone = trim(buyerPhone);
@@ -22,6 +24,9 @@ public record ClaimRequest(
     }
 
     private static String trim(String value) {
-        return value == null ? null : value.strip();
+        if (value == null) {
+            return null;
+        }
+        return value.trim();
     }
 }

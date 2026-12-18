@@ -52,6 +52,12 @@ public class ClaimRepository {
 
     /** Seats in use for a ticket type: cancelled claims do not count. */
     public int countActiveByTicketTypeId(Long ticketTypeId) {
-        return (int) findByTicketTypeId(ticketTypeId).stream().filter(Claim::isActive).count();
+        int count = 0;
+        for (Claim claim : findByTicketTypeId(ticketTypeId)) {
+            if (claim.isActive()) {
+                count++;
+            }
+        }
+        return count;
     }
 }

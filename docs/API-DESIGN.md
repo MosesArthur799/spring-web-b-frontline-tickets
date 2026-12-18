@@ -50,7 +50,7 @@ Example: `POST /api/events/1/ticket-types/2/claims` means "give me one Early bir
 |---|---|---|---|
 | `buyerName` | Yes | Not blank after trimming; at most 100 characters | Trimmed; compared **ignoring case** |
 | `buyerPhone` | Yes | After trimming: an optional leading `+` followed by 9 to 15 digits, nothing else (no spaces or dashes) | The digits only, with the leading `+` removed. `+233241234567` is stored as `233241234567` |
-| `buyerEmail` | Yes | A valid email after trimming | Trimmed and **lowercased** |
+| `buyerEmail` | Yes | A valid email after trimming, with a dot in the domain (`ama@x` is refused) | Trimmed and **lowercased** |
 
 - The event and ticket type come from the URL, not the body.
 - **One claim = one ticket = one seat.** A buyer who wants two tickets makes two claims.
@@ -90,7 +90,7 @@ Example: `POST /api/events/1/ticket-types/2/claims` means "give me one Early bir
 |---|---|---|
 | New claim issued | **201 Created** + `Location: /api/claims/{claimId}` | A new resource was created; `Location` tells the client where it lives |
 | Same request sent again with the same key | **200 OK**, the stored claim as it is now, the same `Location`, plus `Idempotent-Replayed: true` | Nothing new was created; the client gets the result of the first request |
-| Missing key, key that is not a UUID, or invalid body | **400 Bad Request**, with the failing fields listed | The client sent bad input |
+| Missing key, key that is not a UUID, or invalid body | **400 Bad Request**, with **every** failing field listed in one answer (header and body together) | The client sent bad input; listing all problems at once saves a round trip |
 | Event or ticket type not found, or the ticket type belongs to another event | **404 Not Found** | The target does not exist (same rule the existing ticket-type endpoints use) |
 | Ticket type sold out | **409 Conflict** | The request is valid, but no seats are left. Not 400, because the client did nothing wrong |
 | Same key sent with a **different** request | **422 Unprocessable Content** | The key was reused for a different purchase; refusing is safer than guessing |
@@ -102,11 +102,14 @@ Example: `POST /api/events/1/ticket-types/2/claims` means "give me one Early bir
 | GET a claim by id that exists | **200** |
 | GET a claim by id that does not exist | **404** |
 | GET by buyer email | **200** with a list (empty if none) |
-| GET by buyer email without the `buyerEmail` parameter | **400** |
+| GET by buyer email without the `buyerEmail` parameter, or with a blank one | **400** |
+| A claim id that is not a whole number (for example `/api/claims/abc`) | **400**, field `claimId` |
 | GET history when the event or ticket type does not exist (or was deleted) | **404** |
 | Cancel an active claim | **200**, the claim with `status: CANCELLED` and `cancelledAt` set |
 | Cancel a claim that is already cancelled | **200**, the claim unchanged (the first `cancelledAt` is kept) |
 | Cancel a claim that does not exist | **404** |
+
+**Every error, on any endpoint, uses the same shape** `{ timestamp, status, error, message, fields }`. That includes Spring's own errors (405 wrong method, 415 wrong content type, 404 unknown path) and unexpected failures, which return a plain **500** with no internal details and are logged with their cause.
 
 ## 5. Same request sent twice (retry safety)
 
@@ -181,8 +184,9 @@ Example: `POST /api/events/1/ticket-types/2/claims` means "give me one Early bir
 
 | Layer | Job in this feature |
 |---|---|
-| `ClaimController` | HTTP only: read the path ids, the `Idempotency-Key` header, the query parameter and the validated body; call the service; turn the result into 201 or 200 with `Location` |
-| `ClaimService` | **All the rules:** cleaning up the buyer details, the key lookup (replay or 422), event and ticket type checks (404), the seat count (409), copying names and price, cancellation, and the lock that makes them one step |
+| `ClaimRequest` (DTO) | Trims surrounding spaces as the request is read, so validation checks the trimmed values |
+| `ClaimController` | HTTP only: read the path ids, the `Idempotency-Key` header, the query parameter and the body; validate the header and body together; call the service; turn the result into 201 or 200 with `Location` |
+| `ClaimService` | **All the rules:** normalising the phone and email for comparison, the key lookup (replay or 422), event and ticket type checks (404), the seat count (409), copying names and price, cancellation, and the lock that makes them one step |
 | `ClaimRepository` | Storage only: save a claim, find by id, find by key, find by buyer email, list and count by ticket type |
 
 The retry-safety and conflict logic is in the **service, not the controller**, as the brief requires.
@@ -214,6 +218,7 @@ The retry-safety and conflict logic is in the **service, not the controller**, a
 
 - No existing URI, request, response or status code changes. All 12 existing tests must keep passing.
 - New error cases (409, 422, and 400 for the key) reuse the existing `GlobalExceptionHandler` and its error shape.
+- The handler also now gives the existing endpoints the same error shape for errors that used to come back empty (a non-numeric id, a wrong method, a wrong content type). The status codes stay the same.
 
 ## 9. Known limits
 
@@ -221,6 +226,7 @@ The retry-safety and conflict logic is in the **service, not the controller**, a
 - **The lock works for one running copy only.** `synchronized` protects one app process. With two copies behind a load balancer, two buyers could still take the last seat; that needs a database transaction or row lock instead.
 - **No authentication.** The claim history and the email lookup show buyers' names, phones and emails to anyone who calls them. Before going live they must be limited to staff.
 - **The lock does not cover the existing ticket type edits and deletes** (section 5). Accepted for now.
+- **The key lookup scans every claim.** Each POST looks through all stored claims to find the key. Fine for a lab-sized data set; a database index on the key removes the cost.
 
 ## 10. Test plan
 
@@ -233,6 +239,8 @@ The retry-safety and conflict logic is in the **service, not the controller**, a
 **Error paths**
 
 - Missing key, key that is not a UUID, blank name, bad phone, bad email → 400 with field details.
+- A bad body and a missing key together → one 400 listing both.
+- A non-numeric claim id, a wrong method, a wrong content type → 400 / 405 / 415 in the error shape; an unexpected failure → 500 with no internal details.
 - Unknown event, unknown ticket type, ticket type of another event → 404.
 - Ticket type with 5 seats and 5 claims → 409.
 - Same key with a different buyer → 422.

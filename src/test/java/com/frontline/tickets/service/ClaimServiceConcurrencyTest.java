@@ -9,20 +9,23 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import java.util.UUID;
-import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicInteger;
-import java.util.stream.Collectors;
+import java.util.concurrent.CountDownLatch;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 
-// Many requests at the same moment. Uses the real service and in-memory repositories, no web layer,
-// so all threads really hit the lock together.
+// Many requests at the same moment. Uses the real service and in-memory repositories (no web layer),
+// so all threads really reach the synchronized claim() method together.
 class ClaimServiceConcurrencyTest {
 
     private static final int THREADS = 20;
+    private static final int CONFERENCE_PASS_SEATS = 5;
+    private static final long WAIT_MILLIS = 10_000;
     private static final ClaimRequest AMA = new ClaimRequest("Ama Mensah", "0241234567", "ama@example.com");
 
     private ClaimRepository claims;
@@ -34,72 +37,78 @@ class ClaimServiceConcurrencyTest {
         service = new ClaimService(claims, new TicketTypeRepository(), new EventRepository());
     }
 
-    /** Starts every task at the same moment and waits for all of them. */
-    private <T> List<Future<T>> runTogether(List<Callable<T>> tasks) throws Exception {
-        ExecutorService pool = Executors.newFixedThreadPool(tasks.size());
-        CountDownLatch start = new CountDownLatch(1);
-        List<Future<T>> futures = new ArrayList<>();
-        for (Callable<T> task : tasks) {
-            futures.add(pool.submit(() -> {
-                start.await();
-                return task.call();
-            }));
+    /**
+     * Starts one thread per job. Every thread waits at the "start gate" until all are ready, then
+     * they all run at once. Finally waits for every thread to finish (with a time limit).
+     */
+    private void runAllAtOnce(List<Runnable> jobs) throws InterruptedException {
+        CountDownLatch startGate = new CountDownLatch(1);
+        List<Thread> threads = new ArrayList<>();
+        for (Runnable job : jobs) {
+            Thread thread = new Thread(() -> {
+                try {
+                    startGate.await();
+                    job.run();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            });
+            threads.add(thread);
+            thread.start();
         }
-        start.countDown();
-        pool.shutdown();
-        pool.awaitTermination(10, TimeUnit.SECONDS);
-        return futures;
+        startGate.countDown(); // open the gate: every thread starts now
+
+        for (Thread thread : threads) {
+            thread.join(WAIT_MILLIS);
+            assertFalse(thread.isAlive(), "a thread did not finish in time");
+        }
     }
 
     @Test
-    void manyThreadsWithTheSameKeyMakeOneClaim() throws Exception {
+    void manyThreadsWithTheSameKeyMakeOneClaim() throws InterruptedException {
         String key = UUID.randomUUID().toString();
-        List<Callable<ClaimService.ClaimResult>> tasks = new ArrayList<>();
+        List<ClaimService.ClaimResult> results = Collections.synchronizedList(new ArrayList<>());
+
+        List<Runnable> jobs = new ArrayList<>();
         for (int i = 0; i < THREADS; i++) {
-            tasks.add(() -> service.claim(1L, 2L, key, AMA));
+            jobs.add(() -> results.add(service.claim(1L, 2L, key, AMA)));
         }
+        runAllAtOnce(jobs);
 
-        List<Future<ClaimService.ClaimResult>> results = runTogether(tasks);
-
-        Set<Long> ids = new java.util.HashSet<>();
+        Set<Long> ids = new HashSet<>();
         int created = 0;
-        for (Future<ClaimService.ClaimResult> f : results) {
-            ClaimService.ClaimResult r = f.get();
-            ids.add(r.claim().id());
-            if (!r.replayed()) {
+        for (ClaimService.ClaimResult result : results) {
+            ids.add(result.claim().id());
+            if (!result.replayed()) {
                 created++;
             }
         }
+        assertEquals(THREADS, results.size(), "every thread got an answer");
         assertEquals(1, claims.findByTicketTypeId(2L).size(), "only one claim stored");
         assertEquals(Set.of(1L), ids, "every caller got the same claim");
         assertEquals(1, created, "exactly one 201, the rest are replays");
     }
 
     @Test
-    void manyThreadsWithDifferentKeysOnFiveSeatsMakeExactlyFiveClaims() throws Exception {
-        AtomicInteger soldOut = new AtomicInteger();
-        List<Callable<Long>> tasks = new ArrayList<>();
+    void manyThreadsWithDifferentKeysOnFiveSeatsMakeExactlyFiveClaims() throws InterruptedException {
+        List<Long> claimIds = Collections.synchronizedList(new ArrayList<>());
+        List<String> soldOut = Collections.synchronizedList(new ArrayList<>());
+
+        List<Runnable> jobs = new ArrayList<>();
         for (int i = 0; i < THREADS; i++) {
-            tasks.add(() -> {
+            jobs.add(() -> {
                 try {
-                    return service.claim(2L, 3L, UUID.randomUUID().toString(), AMA).claim().id();
+                    String newKey = UUID.randomUUID().toString();
+                    claimIds.add(service.claim(2L, 3L, newKey, AMA).claim().id());
                 } catch (SoldOutException e) {
-                    soldOut.incrementAndGet();
-                    return null;
+                    soldOut.add(e.getMessage());
                 }
             });
         }
+        runAllAtOnce(jobs);
 
-        List<Future<Long>> results = runTogether(tasks);
-
-        List<Long> ids = new ArrayList<>();
-        for (Future<Long> f : results) {
-            if (f.get() != null) {
-                ids.add(f.get());
-            }
-        }
-        assertEquals(5, claims.countActiveByTicketTypeId(3L), "exactly the 5 seats are taken");
-        assertEquals(5, ids.stream().collect(Collectors.toSet()).size(), "5 different claims");
-        assertEquals(THREADS - 5, soldOut.get(), "everyone else got sold out (409)");
+        assertEquals(CONFERENCE_PASS_SEATS, claims.countActiveByTicketTypeId(3L), "exactly the 5 seats are taken");
+        assertEquals(CONFERENCE_PASS_SEATS, new HashSet<>(claimIds).size(), "5 different claims");
+        assertEquals(THREADS - CONFERENCE_PASS_SEATS, soldOut.size(), "everyone else got sold out (409)");
     }
 }
