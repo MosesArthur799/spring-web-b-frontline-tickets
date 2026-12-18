@@ -8,6 +8,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
 /** In-memory claim storage. Storage only: no business rules live here. Claims are never deleted. */
@@ -30,7 +31,7 @@ public class ClaimRepository {
 
     /**
      * Saves a claim. A new claim (no id yet) gets the next id and its key is added to the key index.
-     * The check and the save are one step because callers hold the InventoryLock.
+     * The key check is atomic by itself, so it is a real backstop even if a caller forgot the lock.
      * If the key already belongs to another claim the save is refused. The service's lock should
      * make that impossible, so it would be a bug: it fails loudly (500) instead of storing a duplicate.
      */
@@ -39,12 +40,16 @@ public class ClaimRepository {
             store.put(claim.getId(), claim);
             return claim;
         }
-        Long takenBy = idByKey.get(claim.getIdempotencyKey());
-        if (takenBy != null) {
-            throw new IllegalStateException("This idempotency key is already stored for claim " + takenBy);
+        // computeIfAbsent checks the key and records it in one atomic step, even without the lock.
+        // The new id is only taken when the key is free, so a refused duplicate leaves no gap.
+        AtomicBoolean keyWasFree = new AtomicBoolean(false);
+        Long id = idByKey.computeIfAbsent(claim.getIdempotencyKey(), key -> {
+            keyWasFree.set(true);
+            return sequence.incrementAndGet();
+        });
+        if (!keyWasFree.get()) {
+            throw new IllegalStateException("This idempotency key is already stored for claim " + id);
         }
-        Long id = sequence.incrementAndGet(); // only taken once the key is known to be free
-        idByKey.put(claim.getIdempotencyKey(), id);
         Claim saved = claim.withId(id);
         store.put(id, saved);
         return saved;

@@ -73,6 +73,7 @@ class ClaimRepositoryTest {
         assertThrows(IllegalStateException.class, () -> repository.save(claim(GENERAL, "b@x.com", "k1", NOON)));
         assertEquals(1L, repository.findByIdempotencyKey("k1").orElseThrow().getId(), "the key still points at claim 1");
         assertTrue(repository.findByTicketTypeId(1L).isEmpty(), "the duplicate was not stored");
+        assertEquals(2L, repository.save(claim(EARLY_BIRD, "c@x.com", "k2", NOON)).getId(), "no id was used up");
     }
 
     @Test

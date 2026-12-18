@@ -27,7 +27,7 @@ A layered Spring Boot API (Spring Boot 4.1, JDK 21) for Frontline Tickets. It al
 - **Every claim needs an `Idempotency-Key` header** (a UUID, one per purchase). Sending the same key with the same request returns the original claim instead of making a second one.
 - **"The same request"** means the same event, ticket type, buyer name (ignoring case), phone (digits only, leading `+` removed) and email (lowercased). Surrounding spaces are trimmed.
 - **Buyer emails are not unique.** One buyer may claim several tickets, each with its own key.
-- **No claims once an event has started** (409). Past events can still be created as records.
+- **No claims once an event has started** (409). Past events can still be created as records. `startsAt` has no time zone, so "now" is read in the configured zone (`TIME_ZONE`, default `Africa/Accra`), never the server's own zone.
 - **Buyer details are for staff.** The claim history, the lookup by email and cancellation need the `X-Staff-Token` header (401 without it). Everyone else sees names, phones and emails masked (`Ama M.`, `********4567`, `a***@example.com`).
 
 ## 3. Project structure
@@ -176,7 +176,7 @@ A request that fails stores nothing, so retrying it is treated as new.
 
 ## 8. Tests
 
-**Results:** the last Maven run (JDK 21.0.12, 2026-12-18) recorded **86 tests, 0 failures, 0 errors, 0 skipped**.
+**Results:** the last Maven run (JDK 21.0.12, 2026-12-18) recorded **87 tests, 0 failures, 0 errors, 0 skipped**.
 
 | Test class | Tests | What it proves |
 |---|---|---|
@@ -191,6 +191,7 @@ A request that fails stores nothing, so retrying it is treated as new.
 | `ClaimResponseTest` | 3 | Name, phone and email masking |
 | `InputValidationTest` | 5 | Missing capacity and a bad date are named as field errors; limits on names, venue, price decimals and capacity; deleting an event removes its ticket types and keeps its claims |
 | `AdminRequiresStaffTest` | 2 | With `ADMIN_REQUIRES_STAFF=true`, changing events and ticket types needs the staff token; reading stays open |
+| `ClockConfigTest` | 1 | "Now" is read in the configured time zone, not the server's |
 | `StaffAccessTest` | 4 | Only the right token is staff; with no token configured nobody is; the admin switch |
 | `GlobalExceptionHandlerTest` | 4 | A 500 hides internal details and the cause is logged (checked in the captured log); 422 and 401 mapping; a refused request is logged |
 
@@ -218,7 +219,7 @@ A request that fails stores nothing, so retrying it is treated as new.
 Needs JDK 21 and Maven.
 
 ```bash
-mvn test                 # runs all 86 tests
+mvn test                 # runs all 87 tests
 mvn spring-boot:run      # starts the API on http://localhost:8080
 ```
 
@@ -231,7 +232,7 @@ The API description is at `http://localhost:8080/swagger-ui.html` (JSON at `/v3/
 - **In memory:** every claim and key is lost on restart. A real deployment needs a database with a unique constraint on the key.
 - **One running copy:** the lock (`InventoryLock`) and the key index only protect one process. Two copies need a database unique constraint on the key and a row lock or atomic update on the seat count.
 - **One shared staff token, not user accounts:** anyone with the token is staff, and it is not tied to a person. Real staff logins (for example OAuth with roles) are needed before going live.
-- **Changing events and ticket types is open by default**, because the existing website and its tests depend on that contract. Set `ADMIN_REQUIRES_STAFF=true` to put create, update and delete behind the staff token (tested in `AdminRequiresStaffTest`).
+- **Changing events and ticket types is open by default**, because the existing website and its tests depend on that contract. Set `ADMIN_REQUIRES_STAFF=true` to put create, update and delete behind the staff token (tested in `AdminRequiresStaffTest`). Why cancel is staff-only but this is not by default: cancellation is new, so it could be designed safe from the start; the event and ticket type endpoints already have clients, and the brief says their behaviour must not change. Turning the switch on is the first step before going live.
 - **Claim ids count up from 1**, so `GET /api/claims/{id}` can be stepped through. Names, phones and emails are masked for non-staff, but event and status still show; a random public id (UUID) would hide even that.
 - **Every claim counts every claim:** the seat count reads all claims while holding the one lock. Fine in memory; a database count on an indexed column removes it.
 - **Event edits are not locked** (they change only the name, which claims copy when they are made).

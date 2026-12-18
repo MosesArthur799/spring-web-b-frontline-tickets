@@ -7,7 +7,6 @@ import com.frontline.tickets.exception.SoldOutException;
 import com.frontline.tickets.exception.UnauthorizedException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.slf4j.Logger;
-import tools.jackson.core.JacksonException;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.MessageSourceResolvable;
 import org.springframework.http.HttpStatus;
@@ -30,6 +29,7 @@ import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
+import tools.jackson.core.JacksonException;
 
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -41,8 +41,9 @@ import java.util.Map;
  * { timestamp, status, error, message, fields }. Services throw; this class picks the status.
  *
  * Logging: every refused request (4xx) is logged at INFO with its status, reason, failing field
- * names, method, path and Idempotency-Key, so a disputed request can be traced. Request bodies are never logged, so no buyer details
- * end up in the logs. Unexpected errors (500) are logged at ERROR with their cause.
+ * names, method, path and Idempotency-Key, so a disputed request can be traced. Request bodies
+ * are never logged, so no buyer details end up in the logs. Unexpected errors (500) are logged
+ * at ERROR with their cause.
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
