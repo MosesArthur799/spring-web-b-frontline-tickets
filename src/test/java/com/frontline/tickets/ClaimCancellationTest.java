@@ -1,44 +1,22 @@
 package com.frontline.tickets;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.http.MediaType;
-import org.springframework.test.annotation.DirtiesContext;
-import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
-
-import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-// The improvement: a one-way cancellation that frees the seat and keeps the claim.
-@SpringBootTest
-@AutoConfigureMockMvc
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
-class ClaimCancellationTest {
+// The improvement: a one-way, staff-only cancellation that frees the seat and keeps the claim.
+class ClaimCancellationTest extends ApiTestSupport {
 
-    static final String CONFERENCE_PASS = "/api/events/2/ticket-types/3/claims"; // 5 seats
-    static final String AMA = "{\"buyerName\":\"Ama Mensah\",\"buyerPhone\":\"0241234567\",\"buyerEmail\":\"ama@example.com\"}";
-
-    @Autowired
-    private MockMvc mockMvc;
-
-    private ResultActions claim() throws Exception {
-        return mockMvc.perform(post(CONFERENCE_PASS).header("Idempotency-Key", UUID.randomUUID().toString())
-                .contentType(MediaType.APPLICATION_JSON).content(AMA));
-    }
-
-    private ResultActions cancel(long id) throws Exception {
-        return mockMvc.perform(post("/api/claims/" + id + "/cancellation"));
+    private ResultActions claimAConferencePass() throws Exception {
+        return claim(CONFERENCE_PASS, newKey(), AMA);
     }
 
     @Test
     void cancelsAClaimAndKeepsIt() throws Exception {
-        claim().andExpect(status().isCreated());
+        claimAConferencePass().andExpect(status().isCreated());
 
         cancel(1)
                 .andExpect(status().isOk())
@@ -48,12 +26,12 @@ class ClaimCancellationTest {
                 .andExpect(jsonPath("$.buyerName").value("Ama Mensah"));
 
         mockMvc.perform(get("/api/claims/1")).andExpect(jsonPath("$.status").value("CANCELLED"));
-        mockMvc.perform(get(CONFERENCE_PASS)).andExpect(jsonPath("$.length()").value(1));
+        mockMvc.perform(asStaff(get(CONFERENCE_PASS))).andExpect(jsonPath("$.length()").value(1));
     }
 
     @Test
     void cancellingTwiceChangesNothing() throws Exception {
-        claim().andExpect(status().isCreated());
+        claimAConferencePass().andExpect(status().isCreated());
         String first = cancel(1).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
         String second = cancel(1).andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
 
@@ -68,21 +46,31 @@ class ClaimCancellationTest {
     @Test
     void cancellingFreesTheSeat() throws Exception {
         for (int i = 0; i < 5; i++) {
-            claim().andExpect(status().isCreated());
+            claimAConferencePass().andExpect(status().isCreated());
         }
-        claim().andExpect(status().isConflict());
+        claimAConferencePass().andExpect(status().isConflict());
 
         cancel(3).andExpect(status().isOk());
 
-        claim().andExpect(status().isCreated());
-        claim().andExpect(status().isConflict());
+        claimAConferencePass().andExpect(status().isCreated());
+        claimAConferencePass().andExpect(status().isConflict());
     }
 
     @Test
     void aClaimCanBeCancelledAfterItsTicketTypeIsDeleted() throws Exception {
-        claim().andExpect(status().isCreated());
+        claimAConferencePass().andExpect(status().isCreated());
         mockMvc.perform(delete("/api/events/2/ticket-types/3")).andExpect(status().isNoContent());
 
         cancel(1).andExpect(status().isOk()).andExpect(jsonPath("$.status").value("CANCELLED"));
+    }
+
+    @Test
+    void cancellingWithoutTheStaffTokenIsRefusedAndChangesNothing() throws Exception {
+        claimAConferencePass().andExpect(status().isCreated());
+
+        mockMvc.perform(post("/api/claims/1/cancellation"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401));
+        mockMvc.perform(get("/api/claims/1")).andExpect(jsonPath("$.status").value("ACTIVE"));
     }
 }

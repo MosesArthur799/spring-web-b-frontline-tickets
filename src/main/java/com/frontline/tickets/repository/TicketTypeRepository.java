@@ -18,6 +18,13 @@ public class TicketTypeRepository {
     private final AtomicLong sequence = new AtomicLong();
 
     public TicketTypeRepository() {
+        reset();
+    }
+
+    /** Back to the three seeded ticket types, with ids starting from 1. Used by the tests to start each test clean. */
+    public void reset() {
+        store.clear();
+        sequence.set(0);
         save(new TicketType(null, 1L, "General admission", new BigDecimal("150.00"), 500));
         save(new TicketType(null, 1L, "Early bird", new BigDecimal("100.00"), 50));
         save(new TicketType(null, 2L, "Conference pass", new BigDecimal("300.00"), 5));

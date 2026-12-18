@@ -1,46 +1,15 @@
 package com.frontline.tickets;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.test.annotation.DirtiesContext;
-import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.ResultActions;
-import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
-
-import java.util.UUID;
 
 import static org.hamcrest.Matchers.endsWith;
 import static org.hamcrest.Matchers.hasItem;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
-// Claim a ticket: the happy paths and every error path except retries (see ClaimRetryTest).
-@SpringBootTest
-@AutoConfigureMockMvc
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
-class ClaimApiTest {
-
-    static final String EARLY_BIRD = "/api/events/1/ticket-types/2/claims";
-    static final String CONFERENCE_PASS = "/api/events/2/ticket-types/3/claims"; // 5 seats
-    static final String AMA = "{\"buyerName\":\"Ama Mensah\",\"buyerPhone\":\"+233241234567\",\"buyerEmail\":\"Ama@Example.com\"}";
-
-    @Autowired
-    private MockMvc mockMvc;
-
-    private ResultActions claim(String uri, String key, String body) throws Exception {
-        MockHttpServletRequestBuilder request = post(uri).contentType(MediaType.APPLICATION_JSON).content(body);
-        if (key != null) {
-            request.header("Idempotency-Key", key);
-        }
-        return mockMvc.perform(request);
-    }
-
-    private static String newKey() {
-        return UUID.randomUUID().toString();
-    }
+// Claim a ticket: the happy paths, staff access and every error path except retries (see ClaimRetryTest).
+class ClaimApiTest extends ApiTestSupport {
 
     // ---- happy paths ----
 
@@ -57,8 +26,8 @@ class ClaimApiTest {
                 .andExpect(jsonPath("$.ticketTypeName").value("Early bird"))
                 .andExpect(jsonPath("$.price").value(100.0))
                 .andExpect(jsonPath("$.buyerName").value("Ama Mensah"))
-                .andExpect(jsonPath("$.buyerPhone").value("233241234567"))
-                .andExpect(jsonPath("$.buyerEmail").value("ama@example.com"))
+                .andExpect(jsonPath("$.buyerPhone").value("********4567"))
+                .andExpect(jsonPath("$.buyerEmail").value("a***@example.com"))
                 .andExpect(jsonPath("$.status").value("ACTIVE"))
                 .andExpect(jsonPath("$.claimedAt").exists())
                 .andExpect(jsonPath("$.cancelledAt").isEmpty())
@@ -74,13 +43,13 @@ class ClaimApiTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(2));
 
-        mockMvc.perform(get("/api/claims").param("buyerEmail", " AMA@example.COM "))
+        mockMvc.perform(asStaff(get("/api/claims").param("buyerEmail", " AMA@example.COM ")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(2))
                 .andExpect(jsonPath("$[0].id").value(1))
                 .andExpect(jsonPath("$[1].id").value(2));
 
-        mockMvc.perform(get(EARLY_BIRD))
+        mockMvc.perform(asStaff(get(EARLY_BIRD)))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(2))
                 .andExpect(jsonPath("$[0].id").value(1));
@@ -88,7 +57,7 @@ class ClaimApiTest {
 
     @Test
     void lookupByAnUnknownEmailGivesAnEmptyList() throws Exception {
-        mockMvc.perform(get("/api/claims").param("buyerEmail", "nobody@example.com"))
+        mockMvc.perform(asStaff(get("/api/claims").param("buyerEmail", "nobody@example.com")))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.length()").value(0));
     }
@@ -119,7 +88,39 @@ class ClaimApiTest {
                 .andExpect(jsonPath("$.paths['/api/events/{eventId}/ticket-types/{ticketTypeId}/claims'].post.responses['409'].content.*.schema['$ref']")
                         .value(hasItem(endsWith("/ApiError"))))
                 .andExpect(jsonPath("$.paths['/api/claims/{claimId}'].get.responses['404']").exists())
+                .andExpect(jsonPath("$.paths['/api/claims'].get.responses['401']").exists())
                 .andExpect(jsonPath("$.info.title").value("Frontline Tickets API"));
+    }
+
+    // ---- staff access ----
+
+    @Test
+    void staffSeeTheBuyerDetailsInFullAndEveryoneElseSeesThemMasked() throws Exception {
+        claim(EARLY_BIRD, newKey(), AMA).andExpect(status().isCreated());
+
+        mockMvc.perform(get("/api/claims/1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.buyerName").value("Ama Mensah"))
+                .andExpect(jsonPath("$.buyerPhone").value("********4567"))
+                .andExpect(jsonPath("$.buyerEmail").value("a***@example.com"));
+
+        mockMvc.perform(asStaff(get("/api/claims/1")))
+                .andExpect(jsonPath("$.buyerPhone").value("233241234567"))
+                .andExpect(jsonPath("$.buyerEmail").value("ama@example.com"));
+    }
+
+    @Test
+    void theEmailLookupAndTheHistoryAreStaffOnly() throws Exception {
+        claim(EARLY_BIRD, newKey(), AMA).andExpect(status().isCreated());
+
+        mockMvc.perform(get("/api/claims").param("buyerEmail", "ama@example.com"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.message").value("Staff only: send a valid X-Staff-Token header"));
+        mockMvc.perform(get("/api/claims").param("buyerEmail", "ama@example.com").header(STAFF_HEADER, "wrong-token"))
+                .andExpect(status().isUnauthorized());
+        mockMvc.perform(get(EARLY_BIRD))
+                .andExpect(status().isUnauthorized());
     }
 
     // ---- 400 ----
@@ -172,14 +173,14 @@ class ClaimApiTest {
 
     @Test
     void emailLookupWithoutTheParameterIsABadRequest() throws Exception {
-        mockMvc.perform(get("/api/claims"))
+        mockMvc.perform(asStaff(get("/api/claims")))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fields.buyerEmail").exists());
     }
 
     @Test
     void emailLookupWithABlankParameterIsABadRequest() throws Exception {
-        mockMvc.perform(get("/api/claims").param("buyerEmail", "  "))
+        mockMvc.perform(asStaff(get("/api/claims").param("buyerEmail", "  ")))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.fields.buyerEmail").exists());
     }
@@ -244,7 +245,7 @@ class ClaimApiTest {
 
     @Test
     void historyOfAnUnknownTicketTypeIsNotFound() throws Exception {
-        mockMvc.perform(get("/api/events/1/ticket-types/99/claims")).andExpect(status().isNotFound());
+        mockMvc.perform(asStaff(get("/api/events/1/ticket-types/99/claims"))).andExpect(status().isNotFound());
     }
 
     // ---- 409 ----
@@ -269,7 +270,7 @@ class ClaimApiTest {
                         .content("{\"name\":\"Conference pass\",\"price\":300.00,\"capacity\":2}"))
                 .andExpect(status().isOk());
 
-        mockMvc.perform(get(CONFERENCE_PASS))
+        mockMvc.perform(asStaff(get(CONFERENCE_PASS)))
                 .andExpect(jsonPath("$.length()").value(3))
                 .andExpect(jsonPath("$[2].status").value("ACTIVE"));
         claim(CONFERENCE_PASS, newKey(), AMA).andExpect(status().isConflict());

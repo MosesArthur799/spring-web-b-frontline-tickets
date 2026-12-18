@@ -1,46 +1,16 @@
 package com.frontline.tickets;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
-import org.springframework.http.MediaType;
-import org.springframework.test.annotation.DirtiesContext;
-import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.test.web.servlet.ResultActions;
-
-import java.util.UUID;
 
 import static org.hamcrest.Matchers.endsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 // Retry safety: the same request sent twice must never make two claims.
-@SpringBootTest
-@AutoConfigureMockMvc
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
-class ClaimRetryTest {
-
-    static final String EARLY_BIRD = "/api/events/1/ticket-types/2/claims";
-    static final String GENERAL = "/api/events/1/ticket-types/1/claims";
-    static final String CONFERENCE_PASS = "/api/events/2/ticket-types/3/claims"; // 5 seats
-    static final String AMA = "{\"buyerName\":\"Ama Mensah\",\"buyerPhone\":\"+233241234567\",\"buyerEmail\":\"ama@example.com\"}";
-    static final String KOFI = "{\"buyerName\":\"Kofi Boateng\",\"buyerPhone\":\"0201234567\",\"buyerEmail\":\"kofi@example.com\"}";
-
-    @Autowired
-    private MockMvc mockMvc;
-
-    private ResultActions claim(String uri, String key, String body) throws Exception {
-        return mockMvc.perform(post(uri).header("Idempotency-Key", key)
-                .contentType(MediaType.APPLICATION_JSON).content(body));
-    }
-
-    private static String newKey() {
-        return UUID.randomUUID().toString();
-    }
+class ClaimRetryTest extends ApiTestSupport {
 
     private void expectClaimCount(String historyUri, int count) throws Exception {
-        mockMvc.perform(get(historyUri)).andExpect(jsonPath("$.length()").value(count));
+        mockMvc.perform(asStaff(get(historyUri))).andExpect(jsonPath("$.length()").value(count));
     }
 
     @Test
@@ -116,7 +86,7 @@ class ClaimRetryTest {
                 .andExpect(jsonPath("$.id").value(1))
                 .andExpect(jsonPath("$.ticketTypeName").value("Early bird"));
         mockMvc.perform(get("/api/claims/1")).andExpect(status().isOk());
-        mockMvc.perform(get(EARLY_BIRD)).andExpect(status().isNotFound());
+        mockMvc.perform(asStaff(get(EARLY_BIRD))).andExpect(status().isNotFound());
         claim(EARLY_BIRD, newKey(), AMA).andExpect(status().isNotFound());
     }
 
@@ -124,7 +94,7 @@ class ClaimRetryTest {
     void aLateRetryNeverRevivesACancelledClaim() throws Exception {
         String key = newKey();
         claim(EARLY_BIRD, key, AMA).andExpect(status().isCreated());
-        mockMvc.perform(post("/api/claims/1/cancellation")).andExpect(status().isOk());
+        cancel(1).andExpect(status().isOk());
 
         claim(EARLY_BIRD, key, AMA)
                 .andExpect(status().isOk())
@@ -144,7 +114,7 @@ class ClaimRetryTest {
             claim(CONFERENCE_PASS, newKey(), KOFI).andExpect(status().isCreated());
         }
         claim(CONFERENCE_PASS, key, AMA).andExpect(status().isConflict());
-        mockMvc.perform(post("/api/claims/1/cancellation")).andExpect(status().isOk());
+        cancel(1).andExpect(status().isOk());
 
         claim(CONFERENCE_PASS, key, AMA).andExpect(status().isCreated());
     }

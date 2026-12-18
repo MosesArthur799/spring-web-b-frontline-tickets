@@ -34,7 +34,7 @@ class ClaimServiceConcurrencyTest {
     @BeforeEach
     void setUp() {
         claims = new ClaimRepository();
-        service = new ClaimService(claims, new TicketTypeRepository(), new EventRepository());
+        service = new ClaimService(claims, new TicketTypeRepository(), new EventRepository(), new InventoryLock());
     }
 
     /**
@@ -87,6 +87,7 @@ class ClaimServiceConcurrencyTest {
         assertEquals(1, claims.findByTicketTypeId(2L).size(), "only one claim stored");
         assertEquals(Set.of(1L), ids, "every caller got the same claim");
         assertEquals(1, created, "exactly one 201, the rest are replays");
+        assertEquals(1L, claims.findByIdempotencyKey(key).orElseThrow().getId(), "the stored key points at that claim");
     }
 
     @Test
@@ -107,7 +108,9 @@ class ClaimServiceConcurrencyTest {
         }
         runAllAtOnce(jobs);
 
+        // The final stored state, not only what the threads saw:
         assertEquals(CONFERENCE_PASS_SEATS, claims.countActiveByTicketTypeId(3L), "exactly the 5 seats are taken");
+        assertEquals(CONFERENCE_PASS_SEATS, claims.findByTicketTypeId(3L).size(), "no extra claim was stored");
         assertEquals(CONFERENCE_PASS_SEATS, new HashSet<>(claimIds).size(), "5 different claims");
         assertEquals(THREADS - CONFERENCE_PASS_SEATS, soldOut.size(), "everyone else got sold out (409)");
     }

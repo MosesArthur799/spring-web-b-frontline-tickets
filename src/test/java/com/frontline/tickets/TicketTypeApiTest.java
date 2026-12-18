@@ -1,25 +1,14 @@
 package com.frontline.tickets;
 
 import org.junit.jupiter.api.Test;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
-import org.springframework.test.annotation.DirtiesContext;
-import org.springframework.test.web.servlet.MockMvc;
 
 import static org.hamcrest.Matchers.endsWith;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 // The current contract for ticket types. These tests must stay green.
-@SpringBootTest
-@AutoConfigureMockMvc
-@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
-class TicketTypeApiTest {
-
-    @Autowired
-    private MockMvc mockMvc;
+class TicketTypeApiTest extends ApiTestSupport {
 
     private static final String BODY = "{\"name\":\"VIP\",\"price\":450.00,\"capacity\":40}";
 
