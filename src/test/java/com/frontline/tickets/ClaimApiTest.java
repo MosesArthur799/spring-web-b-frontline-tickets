@@ -1,0 +1,222 @@
+package com.frontline.tickets;
+
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
+import org.springframework.http.MediaType;
+import org.springframework.test.annotation.DirtiesContext;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.ResultActions;
+
+import java.util.UUID;
+
+import static org.hamcrest.Matchers.endsWith;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
+
+// Claim a ticket: the happy paths and every error path except retries (see ClaimRetryTest).
+@SpringBootTest
+@AutoConfigureMockMvc
+@DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_EACH_TEST_METHOD)
+class ClaimApiTest {
+
+    static final String EARLY_BIRD = "/api/events/1/ticket-types/2/claims";
+    static final String CONFERENCE_PASS = "/api/events/2/ticket-types/3/claims"; // 5 seats
+    static final String AMA = "{\"buyerName\":\"Ama Mensah\",\"buyerPhone\":\"+233241234567\",\"buyerEmail\":\"Ama@Example.com\"}";
+
+    @Autowired
+    private MockMvc mockMvc;
+
+    private ResultActions claim(String uri, String key, String body) throws Exception {
+        var request = post(uri).contentType(MediaType.APPLICATION_JSON).content(body);
+        if (key != null) {
+            request.header("Idempotency-Key", key);
+        }
+        return mockMvc.perform(request);
+    }
+
+    private static String newKey() {
+        return UUID.randomUUID().toString();
+    }
+
+    // ---- happy paths ----
+
+    @Test
+    void claimsATicket() throws Exception {
+        claim(EARLY_BIRD, newKey(), AMA)
+                .andExpect(status().isCreated())
+                .andExpect(header().string("Location", endsWith("/api/claims/1")))
+                .andExpect(header().doesNotExist("Idempotent-Replayed"))
+                .andExpect(jsonPath("$.id").value(1))
+                .andExpect(jsonPath("$.eventId").value(1))
+                .andExpect(jsonPath("$.ticketTypeId").value(2))
+                .andExpect(jsonPath("$.eventName").value("Highlife Night"))
+                .andExpect(jsonPath("$.ticketTypeName").value("Early bird"))
+                .andExpect(jsonPath("$.price").value(100.0))
+                .andExpect(jsonPath("$.buyerName").value("Ama Mensah"))
+                .andExpect(jsonPath("$.buyerPhone").value("233241234567"))
+                .andExpect(jsonPath("$.buyerEmail").value("ama@example.com"))
+                .andExpect(jsonPath("$.status").value("ACTIVE"))
+                .andExpect(jsonPath("$.claimedAt").exists())
+                .andExpect(jsonPath("$.cancelledAt").isEmpty())
+                .andExpect(jsonPath("$.idempotencyKey").doesNotExist());
+    }
+
+    @Test
+    void findsAClaimByIdAndByBuyerEmailAndInTheHistory() throws Exception {
+        claim(EARLY_BIRD, newKey(), AMA).andExpect(status().isCreated());
+        claim(EARLY_BIRD, newKey(), AMA).andExpect(status().isCreated());
+
+        mockMvc.perform(get("/api/claims/2"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(2));
+
+        mockMvc.perform(get("/api/claims").param("buyerEmail", " AMA@example.COM "))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].id").value(1))
+                .andExpect(jsonPath("$[1].id").value(2));
+
+        mockMvc.perform(get(EARLY_BIRD))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(2))
+                .andExpect(jsonPath("$[0].id").value(1));
+    }
+
+    @Test
+    void lookupByAnUnknownEmailGivesAnEmptyList() throws Exception {
+        mockMvc.perform(get("/api/claims").param("buyerEmail", "nobody@example.com"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(0));
+    }
+
+    @Test
+    void aClaimKeepsThePriceAndNamesItWasMadeWith() throws Exception {
+        claim(EARLY_BIRD, newKey(), AMA).andExpect(status().isCreated());
+
+        mockMvc.perform(put("/api/events/1/ticket-types/2").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Late bird\",\"price\":180.00,\"capacity\":50}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get("/api/claims/1"))
+                .andExpect(jsonPath("$.ticketTypeName").value("Early bird"))
+                .andExpect(jsonPath("$.price").value(100.0));
+    }
+
+    @Test
+    void theOpenApiDescriptionListsTheClaimEndpoints() throws Exception {
+        mockMvc.perform(get("/v3/api-docs"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.paths['/api/events/{eventId}/ticket-types/{ticketTypeId}/claims'].post").exists())
+                .andExpect(jsonPath("$.paths['/api/events/{eventId}/ticket-types/{ticketTypeId}/claims'].post.responses['409']").exists())
+                .andExpect(jsonPath("$.paths['/api/claims/{claimId}'].get").exists())
+                .andExpect(jsonPath("$.paths['/api/claims'].get").exists())
+                .andExpect(jsonPath("$.paths['/api/claims/{claimId}/cancellation'].post").exists());
+    }
+
+    // ---- 400 ----
+
+    @Test
+    void rejectsAMissingKey() throws Exception {
+        claim(EARLY_BIRD, null, AMA)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fields['Idempotency-Key']").exists());
+    }
+
+    @Test
+    void rejectsAKeyThatIsNotAUuid() throws Exception {
+        claim(EARLY_BIRD, "order-123", AMA)
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fields['Idempotency-Key']").value("Idempotency-Key must be a UUID"));
+    }
+
+    @Test
+    void rejectsAnInvalidBodyWithFieldDetails() throws Exception {
+        claim(EARLY_BIRD, newKey(), "{\"buyerName\":\"  \",\"buyerPhone\":\"024-123\",\"buyerEmail\":\"not-an-email\"}")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400))
+                .andExpect(jsonPath("$.fields.buyerName").exists())
+                .andExpect(jsonPath("$.fields.buyerPhone").exists())
+                .andExpect(jsonPath("$.fields.buyerEmail").exists());
+    }
+
+    @Test
+    void rejectsABodyThatIsNotJson() throws Exception {
+        claim(EARLY_BIRD, newKey(), "{not json")
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.status").value(400));
+    }
+
+    @Test
+    void emailLookupWithoutTheParameterIsABadRequest() throws Exception {
+        mockMvc.perform(get("/api/claims"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.fields.buyerEmail").exists());
+    }
+
+    @Test
+    void aBadRequestStoresNothing() throws Exception {
+        String key = newKey();
+        claim(EARLY_BIRD, key, "{\"buyerName\":\"\",\"buyerPhone\":\"0241234567\",\"buyerEmail\":\"a@b.com\"}")
+                .andExpect(status().isBadRequest());
+        claim(EARLY_BIRD, key, AMA).andExpect(status().isCreated());
+    }
+
+    // ---- 404 ----
+
+    @Test
+    void refusesAnUnknownEvent() throws Exception {
+        claim("/api/events/99/ticket-types/2/claims", newKey(), AMA).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void refusesAnUnknownTicketType() throws Exception {
+        claim("/api/events/1/ticket-types/99/claims", newKey(), AMA).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void refusesATicketTypeOfAnotherEvent() throws Exception {
+        claim("/api/events/1/ticket-types/3/claims", newKey(), AMA).andExpect(status().isNotFound());
+    }
+
+    @Test
+    void aMissingClaimIsNotFound() throws Exception {
+        mockMvc.perform(get("/api/claims/42"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.message").value("Claim 42 not found"));
+    }
+
+    @Test
+    void historyOfAnUnknownTicketTypeIsNotFound() throws Exception {
+        mockMvc.perform(get("/api/events/1/ticket-types/99/claims")).andExpect(status().isNotFound());
+    }
+
+    // ---- 409 ----
+
+    @Test
+    void refusesAClaimWhenSoldOut() throws Exception {
+        for (int i = 0; i < 5; i++) {
+            claim(CONFERENCE_PASS, newKey(), AMA).andExpect(status().isCreated());
+        }
+        claim(CONFERENCE_PASS, newKey(), AMA)
+                .andExpect(status().isConflict())
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.message").value("Ticket type 3 is sold out"));
+    }
+
+    @Test
+    void cuttingCapacityBelowTheClaimsKeepsThemButRefusesNewOnes() throws Exception {
+        for (int i = 0; i < 3; i++) {
+            claim(CONFERENCE_PASS, newKey(), AMA).andExpect(status().isCreated());
+        }
+        mockMvc.perform(put("/api/events/2/ticket-types/3").contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"name\":\"Conference pass\",\"price\":300.00,\"capacity\":2}"))
+                .andExpect(status().isOk());
+
+        mockMvc.perform(get(CONFERENCE_PASS))
+                .andExpect(jsonPath("$.length()").value(3))
+                .andExpect(jsonPath("$[2].status").value("ACTIVE"));
+        claim(CONFERENCE_PASS, newKey(), AMA).andExpect(status().isConflict());
+    }
+}
