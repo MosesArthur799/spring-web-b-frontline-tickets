@@ -15,10 +15,12 @@ public class TicketTypeService {
 
     private final TicketTypeRepository ticketTypes;
     private final EventRepository events;
+    private final InventoryLock inventoryLock;
 
-    public TicketTypeService(TicketTypeRepository ticketTypes, EventRepository events) {
+    public TicketTypeService(TicketTypeRepository ticketTypes, EventRepository events, InventoryLock inventoryLock) {
         this.ticketTypes = ticketTypes;
         this.events = events;
+        this.inventoryLock = inventoryLock;
     }
 
     public List<TicketTypeResponse> listForEvent(Long eventId) {
@@ -26,21 +28,32 @@ public class TicketTypeService {
         return ticketTypes.findByEventId(eventId).stream().map(TicketTypeService::toResponse).toList();
     }
 
-    public TicketTypeResponse get(Long eventId, Long id) { return toResponse(find(eventId, id)); }
+    public TicketTypeResponse get(Long eventId, Long id) {
+        return toResponse(find(eventId, id));
+    }
 
     public TicketTypeResponse create(Long eventId, TicketTypeRequest r) {
         requireEvent(eventId);
         return toResponse(ticketTypes.save(new TicketType(null, eventId, r.name(), r.price(), r.capacity())));
     }
 
+    /**
+     * Uses the claim lock, so the capacity cannot change in the middle of a seat count
+     * (see InventoryLock). Cutting capacity below the active claims keeps them; new claims get 409.
+     */
     public TicketTypeResponse update(Long eventId, Long id, TicketTypeRequest r) {
-        find(eventId, id);
-        return toResponse(ticketTypes.save(new TicketType(id, eventId, r.name(), r.price(), r.capacity())));
+        synchronized (inventoryLock) {
+            find(eventId, id);
+            return toResponse(ticketTypes.save(new TicketType(id, eventId, r.name(), r.price(), r.capacity())));
+        }
     }
 
+    /** Uses the claim lock, so a ticket type cannot disappear in the middle of a claim. Its claims are kept. */
     public void delete(Long eventId, Long id) {
-        find(eventId, id);
-        ticketTypes.deleteById(id);
+        synchronized (inventoryLock) {
+            find(eventId, id);
+            ticketTypes.deleteById(id);
+        }
     }
 
     private TicketType find(Long eventId, Long id) {

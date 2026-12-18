@@ -14,11 +14,35 @@ import java.util.concurrent.atomic.AtomicLong;
 @Repository
 public class ClaimRepository {
 
+    /** Oldest first by the time the claim was made; two claims made in the same instant go by id. */
+    private static final Comparator<Claim> OLDEST_FIRST =
+            Comparator.comparing(Claim::getClaimedAt).thenComparing(Claim::getId);
+
     private final Map<Long, Claim> store = new ConcurrentHashMap<>();
+
+    /**
+     * Idempotency key -> claim id. Works like a unique index on a key column in a database: one key
+     * can belong to one claim only, and finding a claim by its key is one map read, not a scan.
+     */
+    private final Map<String, Long> idByKey = new ConcurrentHashMap<>();
+
     private final AtomicLong sequence = new AtomicLong();
 
+    /**
+     * Saves a claim. A new claim (no id yet) gets the next id and its key is added to the key index.
+     * If the key already belongs to another claim the save is refused. The service's lock should
+     * make that impossible, so it would be a bug: it fails loudly (500) instead of storing a duplicate.
+     */
     public Claim save(Claim claim) {
-        Long id = claim.getId() != null ? claim.getId() : sequence.incrementAndGet();
+        if (claim.getId() != null) {
+            store.put(claim.getId(), claim);
+            return claim;
+        }
+        Long id = sequence.incrementAndGet();
+        Long takenBy = idByKey.putIfAbsent(claim.getIdempotencyKey(), id);
+        if (takenBy != null) {
+            throw new IllegalStateException("This idempotency key is already stored for claim " + takenBy);
+        }
         Claim saved = claim.withId(id);
         store.put(id, saved);
         return saved;
@@ -32,7 +56,7 @@ public class ClaimRepository {
     public List<Claim> findByTicketTypeId(Long ticketTypeId) {
         return store.values().stream()
                 .filter(c -> c.getTicketTypeId().equals(ticketTypeId))
-                .sorted(Comparator.comparing(Claim::getId))
+                .sorted(OLDEST_FIRST)
                 .toList();
     }
 
@@ -40,24 +64,31 @@ public class ClaimRepository {
     public List<Claim> findByBuyerEmail(String buyerEmail) {
         return store.values().stream()
                 .filter(c -> c.getBuyerEmail().equals(buyerEmail))
-                .sorted(Comparator.comparing(Claim::getId))
+                .sorted(OLDEST_FIRST)
                 .toList();
     }
 
+    /** The claim that owns this key, if any. Uses the key index, so it does not scan every claim. */
     public Optional<Claim> findByIdempotencyKey(String key) {
-        return store.values().stream()
-                .filter(c -> c.getIdempotencyKey().equals(key))
-                .findFirst();
+        Long id = idByKey.get(key);
+        if (id == null) {
+            return Optional.empty();
+        }
+        return findById(id);
     }
 
     /** Seats in use for a ticket type: cancelled claims do not count. */
-    public int countActiveByTicketTypeId(Long ticketTypeId) {
-        int count = 0;
-        for (Claim claim : findByTicketTypeId(ticketTypeId)) {
-            if (claim.isActive()) {
-                count++;
-            }
-        }
-        return count;
+    public long countActiveByTicketTypeId(Long ticketTypeId) {
+        return store.values().stream()
+                .filter(c -> c.getTicketTypeId().equals(ticketTypeId))
+                .filter(Claim::isActive)
+                .count();
+    }
+
+    /** Empties the store and starts ids from 1 again. Used by the tests to start each test clean. */
+    public void reset() {
+        store.clear();
+        idByKey.clear();
+        sequence.set(0);
     }
 }

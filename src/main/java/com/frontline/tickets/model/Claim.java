@@ -7,6 +7,8 @@ import java.time.Instant;
  * One ticket given to one buyer. Works like a receipt: the event name, ticket type name and
  * price are copied when the claim is made, so later edits to the event or ticket type never
  * change what the claim shows. The only change a claim can have is a one-way cancellation.
+ *
+ * New claims are made with newActive(...); the long constructor is private.
  */
 public class Claim {
     private final Long id;
@@ -23,9 +25,9 @@ public class Claim {
     private final Instant cancelledAt;
     private final String idempotencyKey;
 
-    public Claim(Long id, Long eventId, Long ticketTypeId, String eventName, String ticketTypeName,
-                 BigDecimal price, String buyerName, String buyerPhone, String buyerEmail,
-                 ClaimStatus status, Instant claimedAt, Instant cancelledAt, String idempotencyKey) {
+    private Claim(Long id, Long eventId, Long ticketTypeId, String eventName, String ticketTypeName,
+                  BigDecimal price, String buyerName, String buyerPhone, String buyerEmail,
+                  ClaimStatus status, Instant claimedAt, Instant cancelledAt, String idempotencyKey) {
         this.id = id;
         this.eventId = eventId;
         this.ticketTypeId = ticketTypeId;
@@ -39,6 +41,18 @@ public class Claim {
         this.claimedAt = claimedAt;
         this.cancelledAt = cancelledAt;
         this.idempotencyKey = idempotencyKey;
+    }
+
+    /**
+     * A new, active claim with no id yet (the repository gives it one). The event name, ticket
+     * type name and price are copied from the event and ticket type, like a receipt.
+     */
+    public static Claim newActive(Event event, TicketType ticketType, String buyerName, String buyerPhone,
+                                  String buyerEmail, String idempotencyKey, Instant claimedAt) {
+        return new Claim(null, event.getId(), ticketType.getId(),
+                event.getName(), ticketType.getName(), ticketType.getPrice(),
+                buyerName, buyerPhone, buyerEmail,
+                ClaimStatus.ACTIVE, claimedAt, null, idempotencyKey);
     }
 
     /** A copy of this claim with the given id; every other value is kept. */

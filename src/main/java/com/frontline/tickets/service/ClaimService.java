@@ -3,16 +3,16 @@ package com.frontline.tickets.service;
 import com.frontline.tickets.dto.ClaimRequest;
 import com.frontline.tickets.dto.ClaimResponse;
 import com.frontline.tickets.exception.IdempotencyKeyReusedException;
-import com.frontline.tickets.exception.InvalidIdempotencyKeyException;
 import com.frontline.tickets.exception.NotFoundException;
 import com.frontline.tickets.exception.SoldOutException;
 import com.frontline.tickets.model.Claim;
-import com.frontline.tickets.model.ClaimStatus;
 import com.frontline.tickets.model.Event;
 import com.frontline.tickets.model.TicketType;
 import com.frontline.tickets.repository.ClaimRepository;
 import com.frontline.tickets.repository.EventRepository;
 import com.frontline.tickets.repository.TicketTypeRepository;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -24,15 +24,20 @@ import java.util.Optional;
  * All the claim rules live here: the retry check, the 404 checks, the seat count, the copies made
  * onto the claim, and cancellation.
  *
- * claim() and cancel() are "synchronized": only one of them can run at a time. So two buyers can
- * never both take the last seat, and two copies of the same request can never make two claims.
+ * What the lock protects (see InventoryLock):
+ * - Active claims for a ticket type never go above its capacity at the moment they are made.
+ * - One idempotency key belongs to at most one claim, so a retry can never make a second claim.
+ * - A cancelled claim never becomes active again.
+ * claim() and cancel() run inside synchronized (inventoryLock). TicketTypeService.update/delete and
+ * EventService.delete use the same lock, so a capacity cut or a delete cannot happen in the middle
+ * of a seat count. The lock works inside one running copy of the app only (one JVM).
+ *
+ * Every decision is logged with the key, never with the buyer's name, phone or email.
  */
 @Service
 public class ClaimService {
 
-    /** What a UUID looks like, for example 3f1c2a9e-7b4d-4e8a-9c1f-5d6e7a8b9c0d (either case). */
-    public static final String UUID_REGEX =
-            "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
+    private static final Logger log = LoggerFactory.getLogger(ClaimService.class);
 
     /** The result of a POST: the claim, and whether it was a replay (true) or a new claim (false). */
     public record ClaimResult(ClaimResponse claim, boolean replayed) {}
@@ -40,50 +45,58 @@ public class ClaimService {
     private final ClaimRepository claimRepository;
     private final TicketTypeRepository ticketTypeRepository;
     private final EventRepository eventRepository;
+    private final InventoryLock inventoryLock;
 
     public ClaimService(ClaimRepository claimRepository, TicketTypeRepository ticketTypeRepository,
-                        EventRepository eventRepository) {
+                        EventRepository eventRepository, InventoryLock inventoryLock) {
         this.claimRepository = claimRepository;
         this.ticketTypeRepository = ticketTypeRepository;
         this.eventRepository = eventRepository;
+        this.inventoryLock = inventoryLock;
     }
 
     /** Claim one ticket. Follows the order of checks in the design note, section 5. */
-    public synchronized ClaimResult claim(Long eventId, Long ticketTypeId, String idempotencyKey,
-                                          ClaimRequest request) {
-        // 1. Clean up the input (the body was already validated by the controller).
+    public ClaimResult claim(Long eventId, Long ticketTypeId, String idempotencyKey, ClaimRequest request) {
+        // 1. Clean up the input. The controller has already checked the key and the body.
         String key = cleanKey(idempotencyKey);
         String name = request.buyerName();
         String phone = cleanPhone(request.buyerPhone());
         String email = cleanEmail(request.buyerEmail());
 
-        // 2. Seen this key before? Same request -> give back the stored claim; different request -> 422.
-        Optional<Claim> existing = claimRepository.findByIdempotencyKey(key);
-        if (existing.isPresent()) {
-            Claim stored = existing.get();
-            if (isSameRequest(stored, eventId, ticketTypeId, name, phone, email)) {
-                return new ClaimResult(toResponse(stored), true);
+        // Only one claim, cancel or capacity change at a time from here on (one JVM only).
+        synchronized (inventoryLock) {
+            // 2. Seen this key before? Same request -> the stored claim again; different request -> 422.
+            Optional<Claim> existing = claimRepository.findByIdempotencyKey(key);
+            if (existing.isPresent()) {
+                Claim stored = existing.get();
+                if (isSameRequest(stored, eventId, ticketTypeId, name, phone, email)) {
+                    log.info("Replayed claim {} for key {}", stored.getId(), key);
+                    return new ClaimResult(toResponse(stored), true);
+                }
+                log.warn("Refused claim: key {} already belongs to claim {}, which was a different request",
+                        key, stored.getId());
+                throw new IdempotencyKeyReusedException(
+                        "Idempotency-Key " + key + " was already used for a different request");
             }
-            throw new IdempotencyKeyReusedException(
-                    "Idempotency-Key " + key + " was already used for a different request");
+
+            // 3. The event and ticket type must exist and belong together -> otherwise 404.
+            Event event = findEvent(eventId);
+            TicketType ticketType = findTicketType(eventId, ticketTypeId);
+
+            // 4. Seats left = capacity - active claims. None left -> 409.
+            long seatsTaken = claimRepository.countActiveByTicketTypeId(ticketTypeId);
+            if (seatsTaken >= ticketType.getCapacity()) {
+                log.warn("Refused claim: ticket type {} is sold out ({} of {} seats taken), key {}",
+                        ticketTypeId, seatsTaken, ticketType.getCapacity(), key);
+                throw new SoldOutException("Ticket type " + ticketTypeId + " is sold out");
+            }
+
+            // 5. Copy the names and price onto the claim, then save it with its key -> 201.
+            Claim newClaim = Claim.newActive(event, ticketType, name, phone, email, key, Instant.now());
+            Claim saved = claimRepository.save(newClaim);
+            log.info("Created claim {} for ticket type {} with key {}", saved.getId(), ticketTypeId, key);
+            return new ClaimResult(toResponse(saved), false);
         }
-
-        // 3. The event and ticket type must exist and belong together -> otherwise 404.
-        Event event = findEvent(eventId);
-        TicketType ticketType = findTicketType(eventId, ticketTypeId);
-
-        // 4. Seats left = capacity - active claims. None left -> 409.
-        int seatsTaken = claimRepository.countActiveByTicketTypeId(ticketTypeId);
-        if (seatsTaken >= ticketType.getCapacity()) {
-            throw new SoldOutException("Ticket type " + ticketTypeId + " is sold out");
-        }
-
-        // 5. Copy the names and price onto the claim, then save it with its key -> 201.
-        Claim newClaim = new Claim(null, eventId, ticketTypeId,
-                event.getName(), ticketType.getName(), ticketType.getPrice(),
-                name, phone, email, ClaimStatus.ACTIVE, Instant.now(), null, key);
-        Claim saved = claimRepository.save(newClaim);
-        return new ClaimResult(toResponse(saved), false);
     }
 
     /** Claim history for one ticket type, oldest first. 404 if the event or ticket type is gone. */
@@ -104,13 +117,16 @@ public class ClaimService {
     }
 
     /** One-way cancellation. Cancelling twice changes nothing and keeps the first cancel time. */
-    public synchronized ClaimResponse cancel(Long claimId) {
-        Claim claim = findClaim(claimId);
-        if (!claim.isActive()) {
-            return toResponse(claim);
+    public ClaimResponse cancel(Long claimId) {
+        synchronized (inventoryLock) {
+            Claim claim = findClaim(claimId);
+            if (!claim.isActive()) {
+                return toResponse(claim);
+            }
+            Claim cancelled = claimRepository.save(claim.withCancellation(Instant.now()));
+            log.info("Cancelled claim {}; its seat is free again", claimId);
+            return toResponse(cancelled);
         }
-        Claim cancelled = claim.withCancellation(Instant.now());
-        return toResponse(claimRepository.save(cancelled));
     }
 
     // ---- lookups that throw 404 ----
@@ -152,16 +168,12 @@ public class ClaimService {
 
     // ---- clean-up of input ----
 
-    /** The key must be a UUID. It is stored in lowercase, so upper and lower case count as the same key. */
+    /**
+     * Stored in lowercase, so upper and lower case count as the same key. Whether the key is there
+     * and is a UUID is checked in one place only: the controller, together with the body.
+     */
     static String cleanKey(String key) {
-        if (key == null || key.isBlank()) {
-            throw new InvalidIdempotencyKeyException("Idempotency-Key header is required");
-        }
-        String trimmed = key.trim();
-        if (!trimmed.matches(UUID_REGEX)) {
-            throw new InvalidIdempotencyKeyException("Idempotency-Key must be a UUID");
-        }
-        return trimmed.toLowerCase();
+        return key.trim().toLowerCase();
     }
 
     /** Digits only: "+233241234567" becomes "233241234567". */
