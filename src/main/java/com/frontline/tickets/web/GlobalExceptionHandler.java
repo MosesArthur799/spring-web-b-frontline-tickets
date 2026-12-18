@@ -1,9 +1,9 @@
 package com.frontline.tickets.web;
 
 import com.frontline.tickets.exception.IdempotencyKeyReusedException;
-import com.frontline.tickets.exception.InvalidIdempotencyKeyException;
 import com.frontline.tickets.exception.NotFoundException;
 import com.frontline.tickets.exception.SoldOutException;
+import com.frontline.tickets.exception.UnauthorizedException;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.context.MessageSourceResolvable;
@@ -30,6 +30,10 @@ import java.util.Map;
 /**
  * One place that turns every exception into the API's error shape:
  * { timestamp, status, error, message, fields }. Services throw; this class picks the status.
+ *
+ * Logging: every refused request (4xx) is logged at INFO with its status, reason and failing field
+ * names, so a disputed request can be traced. Request bodies are never logged, so no buyer details
+ * end up in the logs. Unexpected errors (500) are logged at ERROR with their cause.
  */
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -77,11 +81,6 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.BAD_REQUEST, INVALID_REQUEST, fields);
     }
 
-    @ExceptionHandler(InvalidIdempotencyKeyException.class)
-    public ResponseEntity<ApiError> invalidKey(InvalidIdempotencyKeyException ex) {
-        return build(HttpStatus.BAD_REQUEST, INVALID_REQUEST, Map.of("Idempotency-Key", ex.getMessage()));
-    }
-
     @ExceptionHandler(MissingServletRequestParameterException.class)
     public ResponseEntity<ApiError> missingParameter(MissingServletRequestParameterException ex) {
         return build(HttpStatus.BAD_REQUEST, INVALID_REQUEST, Map.of(ex.getParameterName(), "is required"));
@@ -96,6 +95,13 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<ApiError> unreadable(HttpMessageNotReadableException ex) {
         return build(HttpStatus.BAD_REQUEST, "Request body is missing or is not valid JSON", Map.of());
+    }
+
+    // ---- who is asking ----
+
+    @ExceptionHandler(UnauthorizedException.class)
+    public ResponseEntity<ApiError> unauthorized(UnauthorizedException ex) {
+        return build(HttpStatus.UNAUTHORIZED, ex.getMessage(), Map.of());
     }
 
     // ---- business rules ----
@@ -145,6 +151,9 @@ public class GlobalExceptionHandler {
     }
 
     private ResponseEntity<ApiError> build(HttpStatus status, String message, Map<String, String> fields) {
+        if (status.is4xxClientError()) {
+            log.info("Refused request: {} {} {}", status.value(), message, fields.keySet());
+        }
         return ResponseEntity.status(status)
                 .body(new ApiError(Instant.now(), status.value(), status.getReasonPhrase(), message, fields));
     }
